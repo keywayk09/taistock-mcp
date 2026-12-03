@@ -1,11 +1,7 @@
 {
   "canonical_storage": "keywayk09/tv-papertrader main/data",
-  "capture_errors": {
-    "margin": "RuntimeError: TPEX_MARGIN_OPENAPI_source_date_mismatch:2026-12-02",
-    "sbl_balance": "RuntimeError: TPEX_SBL_MODERN_exact_date_empty",
-    "sbl_volume": "RuntimeError: TPEX_SBL_MODERN_exact_date_empty"
-  },
-  "captured_at_utc": "2026-12-03T11:37:39.721523Z",
+  "capture_errors": {},
+  "captured_at_utc": "2026-12-03T15:00:11.908065Z",
   "datasets": {
     "institutional": {
       "endpoint": "https://www.tpex.org.tw/www/zh-tw/insti/dailyTrade?type=Daily&sect=EW&date=115%2F12%2F03&id=&response=json",
@@ -13,16 +9,33 @@
       "row_count": 878,
       "sha256": "f4b3af818174745bbfa387ad71991bc7f11e96b4abce4c36f1f6cf6865e5f4d9",
       "source_date": "2026-12-03"
+    },
+    "margin": {
+      "endpoint": "https://www.tpex.org.tw/www/zh-tw/margin/balance?date=115%2F12%2F03&id=&response=json",
+      "file": "margin.json",
+      "row_count": 925,
+      "sha256": "42bd8aef48bc8837d497e85865d00bc0efedf6c0f23b33ef908e4a00a1ff6c70",
+      "source_date": "2026-12-03"
+    },
+    "sbl_balance": {
+      "endpoint": "https://www.tpex.org.tw/www/zh-tw/margin/sbl?date=2026%2F12%2F03&id=&response=json",
+      "file": "sbl_balance.json",
+      "row_count": 936,
+      "sha256": "e4477b7ffe0f7b7af90512411fcd7bc7d991f29671e8a16e592f95cfbac5c9e5",
+      "source_date": "2026-12-03"
+    },
+    "sbl_volume": {
+      "endpoint": "https://www.tpex.org.tw/www/zh-tw/margin/sbl?date=2026%2F12%2F03&id=&response=json",
+      "file": "sbl_volume.json",
+      "row_count": 936,
+      "sha256": "864e780d2e4373401e6bcb6c83fc541ff4b760d47240b6935c3cdffc1cc254ea",
+      "source_date": "2026-12-03"
     }
   },
-  "missing_datasets": [
-    "margin",
-    "sbl_balance",
-    "sbl_volume"
-  ],
+  "missing_datasets": [],
   "schema": "TPEX_OFFICIAL_RELAY_V2",
   "source_owner": "TPEx",
-  "status": "PARTIAL",
+  "status": "COMPLETE",
   "trade_date": "2026-12-03",
   "transport": "GitHub hosted runner exact-date official TPEx JSON API with legacy official fallback"
 }
