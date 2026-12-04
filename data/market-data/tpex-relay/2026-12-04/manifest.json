@@ -1,22 +1,41 @@
 {
   "canonical_storage": "keywayk09/tv-papertrader main/data",
-  "capture_errors": {
-    "institutional": "RuntimeError: TPEX_INSTI_OPENAPI_source_date_mismatch:2026-12-03",
-    "margin": "RuntimeError: TPEX_MARGIN_OPENAPI_source_date_mismatch:2026-12-03",
-    "sbl_balance": "RuntimeError: TPEX_SBL_MODERN_exact_date_empty",
-    "sbl_volume": "RuntimeError: TPEX_SBL_MODERN_exact_date_empty"
+  "capture_errors": {},
+  "captured_at_utc": "2026-12-04T17:59:32.919723Z",
+  "datasets": {
+    "institutional": {
+      "endpoint": "https://www.tpex.org.tw/www/zh-tw/insti/dailyTrade?type=Daily&sect=EW&date=115%2F12%2F04&id=&response=json",
+      "file": "institutional.json",
+      "row_count": 889,
+      "sha256": "c4f5ef9b20a0ebb5519d0541081aab45c942d05a40f689529f1f363f49c0e51f",
+      "source_date": "2026-12-04"
+    },
+    "margin": {
+      "endpoint": "https://www.tpex.org.tw/www/zh-tw/margin/balance?date=115%2F12%2F04&id=&response=json",
+      "file": "margin.json",
+      "row_count": 925,
+      "sha256": "128f675dd1fd06e65dcdd2267e3256c088d24cb7aadaa6d9f9e5158fbe3b958e",
+      "source_date": "2026-12-04"
+    },
+    "sbl_balance": {
+      "endpoint": "https://www.tpex.org.tw/www/zh-tw/margin/sbl?date=2026%2F12%2F04&id=&response=json",
+      "file": "sbl_balance.json",
+      "row_count": 936,
+      "sha256": "0558e6ecac77f9a534990a3dd9df1a7f0736456ed7578419ac7d6f1b083ab47d",
+      "source_date": "2026-12-04"
+    },
+    "sbl_volume": {
+      "endpoint": "https://www.tpex.org.tw/www/zh-tw/margin/sbl?date=2026%2F12%2F04&id=&response=json",
+      "file": "sbl_volume.json",
+      "row_count": 936,
+      "sha256": "05e62b62d5b9ccc08e2028e078ca7d4ff53993d87972b3b38e49dd3b2553e6be",
+      "source_date": "2026-12-04"
+    }
   },
-  "captured_at_utc": "2026-12-03T16:36:21.074860Z",
-  "datasets": {},
-  "missing_datasets": [
-    "institutional",
-    "margin",
-    "sbl_balance",
-    "sbl_volume"
-  ],
+  "missing_datasets": [],
   "schema": "TPEX_OFFICIAL_RELAY_V2",
   "source_owner": "TPEx",
-  "status": "PARTIAL",
+  "status": "COMPLETE",
   "trade_date": "2026-12-04",
   "transport": "GitHub hosted runner exact-date official TPEx JSON API with legacy official fallback"
 }
