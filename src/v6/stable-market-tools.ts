@@ -10,6 +10,7 @@ import {
   type Obj,
 } from "./common";
 import { probeGitHubDataRead } from "./github-user-data";
+import { loadTpexCompanyMasterWithRetry } from "./tpex-company-master-recovery";
 
 /**
  * Frozen full-market source contract.
@@ -387,7 +388,7 @@ async function buildStableMarketUniverse(): Promise<StableMarketUniverse> {
   const optionalMetadataErrors: string[] = [];
   const [listedMetaResult, otcMetaResult] = await Promise.allSettled([
     loadCompanyMaster(MOPSFIN_TWSE_COMPANIES_CSV, "TWSE"),
-    loadCompanyMaster(MOPSFIN_TPEX_COMPANIES_CSV, "TPEx"),
+    loadTpexCompanyMasterWithRetry(() => loadCompanyMaster(MOPSFIN_TPEX_COMPANIES_CSV, "TPEx"), MIN_COVERAGE.TPEx),
   ]);
   const listedMeta = listedMetaResult.status === "fulfilled" ? listedMetaResult.value : [];
   if (listedMetaResult.status === "rejected") optionalMetadataErrors.push(`TWSE company metadata:${errorText(listedMetaResult.reason)}`);
@@ -396,7 +397,9 @@ async function buildStableMarketUniverse(): Promise<StableMarketUniverse> {
 
   const [twse, tpex] = await Promise.all([
     loadTwseOfficial(new Map(listedMeta.map((item) => [item.symbol, item]))),
-    loadTpexMopsMis(otcMeta),
+    otcMetaResult.status === "rejected"
+      ? Promise.resolve<MarketSnapshot>({ market: "TPEx", provider: "UNAVAILABLE", rows: [], raw_count: 0, normalized_count: 0, errors: [errorText(otcMetaResult.reason)] })
+      : loadTpexMopsMis(otcMeta),
   ]);
   return {
     version: STABLE_MARKET_TOOLS_VERSION,
@@ -416,7 +419,7 @@ async function buildStableMarketUniverse(): Promise<StableMarketUniverse> {
 export async function loadStableMarketUniverse(force = false) {
   const now = Date.now();
   if (!force && cachedUniverse && now - cachedUniverse.at < CACHE_TTL_MS) return cachedUniverse.value;
-  if (!force && inflightUniverse) return inflightUniverse;
+  if (inflightUniverse) return inflightUniverse;
   inflightUniverse = buildStableMarketUniverse();
   try {
     const value = await inflightUniverse;
@@ -526,7 +529,10 @@ function rankingRows(rows: StableSnapshotRow[], ranking: "gainers" | "losers" | 
 }
 
 async function healthData(env: Env, testSymbol: string) {
-  const stablePromise = loadStableMarketUniverse(true);
+  // Finish the shared market scan before launching ancillary probes so they
+  // cannot compete with the five MIS batches for Worker connection slots.
+  const stablePromise = loadStableMarketUniverse();
+  await stablePromise.catch(() => undefined);
   const requiredChecks = [
     { source: "GitHub", run: async () => probeGitHubDataRead(env) },
     { source: "Fugle", run: async () => {
