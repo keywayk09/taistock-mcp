@@ -209,4 +209,25 @@ import { SourceTransportBreaker, isSourceTransportFailure } from "../src/v6/sour
   const rows=parseTwseDatedMarket({stat:"OK",date:"20261207",tables:[{fields,data:[row,etf]}]},"2026-12-07",1,new Map());
   assert.deepEqual(rows.map(r=>r.symbol),["2330"]);
 }
+{
+  let clock=0;
+  const circuit=new SourceTransportBreaker(2,60_000,()=>clock);
+  const bad=async()=>{throw new Error("TPEX_http_503:fixture")};
+  let oldSuccess!:(v:number)=>void,oldFailure!:(e:Error)=>void;
+  const slow=circuit.read("race",()=>new Promise<number>(r=>{oldSuccess=r}),isSourceTransportFailure);
+  const late=circuit.read("race",()=>new Promise<number>((_,r)=>{oldFailure=r}),isSourceTransportFailure);
+  const lateCheck=assert.rejects(late,/503/);
+  await assert.rejects(circuit.read("race",bad,isSourceTransportFailure),/503/);
+  await assert.rejects(circuit.read("race",bad,isSourceTransportFailure),/503/);
+  oldSuccess(1);assert.equal(await slow,1);
+  await assert.rejects(circuit.read("race",async()=>2,isSourceTransportFailure),/SOURCE_CIRCUIT_OPEN/);
+  clock=60_000;
+  let release!:(v:number)=>void;
+  const probe=circuit.read("race",()=>new Promise<number>(r=>{release=r}),isSourceTransportFailure);
+  oldFailure(new Error("TPEX_http_503:late"));await lateCheck;
+  await assert.rejects(circuit.read("race",async()=>3,isSourceTransportFailure),/SOURCE_CIRCUIT_OPEN/);
+  release(4);assert.equal(await probe,4);
+  assert.equal(await circuit.read("race",async()=>5,isSourceTransportFailure),5);
+}
 console.log("TPEx transport circuit isolation, half-open recovery and ETF exclusion: PASS");
+console.log("TPEx stale in-flight completion cannot reset or extend circuit: PASS");

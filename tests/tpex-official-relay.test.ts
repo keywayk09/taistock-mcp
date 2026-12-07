@@ -182,6 +182,7 @@ marginRow[2] = "12000";
 marginRow[6] = "11777";
 marginRow[10] = "445";
 marginRow[14] = "600";
+let nativeInstitutionalCalls=0;
 globalThis.fetch = (async (input: RequestInfo | URL) => {
   const url = String(input);
   const json = (body: unknown) => new Response(JSON.stringify(body), {
@@ -191,6 +192,7 @@ globalThis.fetch = (async (input: RequestInfo | URL) => {
     status: 302, headers: { location: "https://www.tpex.org.tw/errors" },
   });
   if (url.includes("/openapi/v1/tpex_")) {
+    if(url.includes("tpex_3insti_daily_trading"))nativeInstitutionalCalls++;
     if (openApiMode === "redirect") return redirect();
     if (openApiMode === "mixed") return json([{ Date: testDay }, { Date: "2026-10-07" }]);
     if (openApiMode === "undated") return json([{ Date: testDay }, { "證券代號": "5347" }]);
@@ -217,9 +219,10 @@ globalThis.fetch = (async (input: RequestInfo | URL) => {
   }
   throw new Error("unexpected_tpex_test_url:" + url);
 }) as typeof fetch;
+const fixtureFetch:typeof fetch=(...args:Parameters<typeof fetch>)=>globalThis.fetch(...args);
 try {
-  const instRecovered = await getTpexInstitutionalPayload(testDay) as any[];
-  const marginRecovered = await getTpexMarginPayload(testDay) as any[];
+  const instRecovered = await getTpexInstitutionalPayload(testDay, fixtureFetch) as any[];
+  const marginRecovered = await getTpexMarginPayload(testDay, fixtureFetch) as any[];
   assert.equal(instRecovered.length, 1);
   assert.equal(instRecovered[0].Date, testDay);
   assert.equal(instRecovered[0]["外資及陸資買賣超股數"], "1200000");
@@ -229,29 +232,47 @@ try {
   assert.equal(legacyCalls, 0);
 
   modernMode = "stale";
-  await assert.rejects(() => getTpexInstitutionalPayload(testDay), /source_date_mismatch/);
-  await assert.rejects(() => getTpexMarginPayload(testDay), /source_date_mismatch/);
+  await assert.rejects(() => getTpexInstitutionalPayload(testDay, fixtureFetch), /source_date_mismatch/);
+  await assert.rejects(() => getTpexMarginPayload(testDay, fixtureFetch), /source_date_mismatch/);
   assert.equal(legacyCalls, 0, "stale verified modern dates must never trigger unverifiable PHP fallback");
 
   // Latest-only OpenAPI must reject any stale OR undated row, not just
   // inspect the first dated row and silently label the rest as today's data.
   modernMode = "stale";
   openApiMode = "mixed";
-  await assert.rejects(() => getTpexInstitutionalPayload(testDay), /source_date_mismatch:2026-10-07@1/);
-  await assert.rejects(() => getTpexMarginPayload(testDay), /source_date_mismatch:2026-10-07@1/);
+  await assert.rejects(() => getTpexInstitutionalPayload(testDay, fixtureFetch), /source_date_mismatch:2026-10-07@1/);
+  await assert.rejects(() => getTpexMarginPayload(testDay, fixtureFetch), /source_date_mismatch:2026-10-07@1/);
   openApiMode = "undated";
-  await assert.rejects(() => getTpexInstitutionalPayload(testDay), /row_date_missing:1/);
-  await assert.rejects(() => getTpexMarginPayload(testDay), /row_date_missing:1/);
+  await assert.rejects(() => getTpexInstitutionalPayload(testDay, fixtureFetch), /row_date_missing:1/);
+  await assert.rejects(() => getTpexMarginPayload(testDay, fixtureFetch), /row_date_missing:1/);
   openApiMode = "ready";
-  const confirmedDirect = await getTpexInstitutionalPayload(testDay) as any[];
+  const confirmedDirect = await getTpexInstitutionalPayload(testDay, fixtureFetch) as any[];
   assert.equal(confirmedDirect.length, 1);
   assert.equal(confirmedDirect[0].Date, testDay);
   openApiMode = "redirect";
 
   modernMode = "redirect";
-  await assert.rejects(() => getTpexInstitutionalPayload(testDay), /legacy_exact_date_unverifiable/);
-  await assert.rejects(() => getTpexMarginPayload(testDay), /legacy_exact_date_unverifiable/);
+  await assert.rejects(() => getTpexInstitutionalPayload(testDay, fixtureFetch), /legacy_exact_date_unverifiable/);
+  await assert.rejects(() => getTpexMarginPayload(testDay, fixtureFetch), /legacy_exact_date_unverifiable/);
   assert.equal(legacyCalls, 2, "legacy is attempted but undated old rows must fail closed");
+
+  // Exercise the production wrapper (no injected fetcher); network itself remains a fixture.
+  nativeInstitutionalCalls=0;
+  openApiMode="redirect";modernMode="ready";
+  for(let i=0;i<3;i++){
+    const rows=await getTpexInstitutionalPayload(testDay) as any[];
+    assert.equal(rows[0].Date,testDay);
+  }
+  assert.equal(nativeInstitutionalCalls,2,"third call must skip the open direct circuit");
+  openApiMode="ready";
+  const isolatedMargin=await getTpexMarginPayload(testDay) as any[];
+  assert.equal(isolatedMargin[0].Date,testDay);
+  const injected=await getTpexInstitutionalPayload(testDay,fixtureFetch) as any[];
+  assert.equal(injected[0].Date,testDay);
+  assert.equal(nativeInstitutionalCalls,3,"injected transport stays outside native circuit");
+  modernMode="stale";
+  await assert.rejects(()=>getTpexInstitutionalPayload(testDay),/SOURCE_CIRCUIT_OPEN.*source_date_mismatch/);
+  console.log("TPEx native transport wrapper circuit, endpoint isolation and exact-date fail-closed: PASS");
 } finally {
   globalThis.fetch = originalTpexFetch;
 }
