@@ -10,7 +10,7 @@ import {
   type Obj,
 } from "./common";
 import { probeGitHubDataRead } from "./github-user-data";
-import { loadTpexCompanyMasterWithRetry } from "./tpex-company-master-recovery";
+import { loadTpexCompanyMasterWithFallback, loadTpexCompanyMasterJson, createTpexSnapshotLoader, TPEX_FALLBACK_MINIMUM } from "./tpex-company-master-recovery";
 import { resolveScopedMarketRankings } from "./scoped-market-ranking";
 import { inspectMarketSnapshotDate, taipeiSnapshotDate } from "./market-snapshot-date";
 import { loadTwseDatedMarket } from "./twse-dated-market-fallback";
@@ -191,7 +191,7 @@ async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs = 10_0
   return fetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
 }
 
-async function loadCompanyMaster(url: string, market: StableMarket) {
+async function loadCompanyMaster(url: string, market: StableMarket, timeoutMs = 10_000) {
   const response = await fetchWithTimeout(url, {
     redirect: "manual",
     headers: {
@@ -199,7 +199,7 @@ async function loadCompanyMaster(url: string, market: StableMarket) {
       "Accept-Language": "zh-TW,zh;q=0.9,en;q=0.8",
       "User-Agent": USER_AGENT,
     },
-  });
+  }, timeoutMs);
   const location = response.headers.get("location");
   const text = await response.text();
   if (response.status >= 300 && response.status < 400) {
@@ -410,23 +410,36 @@ async function loadTpexMopsMis(universe: CompanyMeta[]): Promise<MarketSnapshot>
   }
 }
 
-async function buildStableMarketUniverse(): Promise<StableMarketUniverse> {
+async function loadTpexSnapshot():Promise<MarketSnapshot>{
+  try{
+    const master=await loadTpexCompanyMasterWithFallback(
+      ()=>loadCompanyMaster(MOPSFIN_TPEX_COMPANIES_CSV,"TPEx",4_000),
+      ()=>loadTpexCompanyMasterJson(taipeiSnapshotDate()),
+      TPEX_FALLBACK_MINIMUM,
+    );
+    const snapshot=await loadTpexMopsMis(master.rows);
+    if(master.source==="TPEX_OPENAPI"){
+      snapshot.provider=snapshot.rows.length?"TPEX_OPENAPI_COMPANY_MASTER_MIS_OTC":"UNAVAILABLE";
+      snapshot.rows=snapshot.rows.map(row=>({...row,source:"TPEx official OpenAPI company master + TWSE MIS OTC quotes"}));
+      snapshot.fallback_errors=[...(snapshot.fallback_errors??[]), "MOPSFIN_PRIMARY:"+master.primary_error];
+    }
+    return snapshot;
+  }catch(error){
+    return {market:"TPEx",provider:"UNAVAILABLE",rows:[],raw_count:0,normalized_count:0,errors:[errorText(error)]};
+  }
+}
+const loadSharedTpexSnapshot=createTpexSnapshotLoader(loadTpexSnapshot,
+  (snapshot,date)=>snapshot.errors.length===0&&snapshot.normalized_count>=MIN_COVERAGE.TPEx
+    &&inspectMarketSnapshotDate(snapshot.rows,date).current_date_eligible,CACHE_TTL_MS);
+async function buildStableMarketUniverse(force=false): Promise<StableMarketUniverse> {
   const optionalMetadataErrors: string[] = [];
-  const [listedMetaResult, otcMetaResult] = await Promise.allSettled([
-    loadCompanyMaster(MOPSFIN_TWSE_COMPANIES_CSV, "TWSE"),
-    loadTpexCompanyMasterWithRetry(() => loadCompanyMaster(MOPSFIN_TPEX_COMPANIES_CSV, "TPEx"), MIN_COVERAGE.TPEx),
-  ]);
-  const listedMeta = listedMetaResult.status === "fulfilled" ? listedMetaResult.value : [];
-  if (listedMetaResult.status === "rejected") optionalMetadataErrors.push(`TWSE company metadata:${errorText(listedMetaResult.reason)}`);
-  const otcMeta = otcMetaResult.status === "fulfilled" ? otcMetaResult.value : [];
-  if (otcMetaResult.status === "rejected") optionalMetadataErrors.push(`TPEx company universe:${errorText(otcMetaResult.reason)}`);
-
-  const [twse, tpex] = await Promise.all([
-    loadTwseOfficial(new Map(listedMeta.map((item) => [item.symbol, item]))),
-    otcMetaResult.status === "rejected"
-      ? Promise.resolve<MarketSnapshot>({ market: "TPEx", provider: "UNAVAILABLE", rows: [], raw_count: 0, normalized_count: 0, errors: [errorText(otcMetaResult.reason)] })
-      : loadTpexMopsMis(otcMeta),
-  ]);
+  // Start OTC immediately; optional listed metadata must not delay OTC.
+  const otcPromise=loadSharedTpexSnapshot(force);
+  const listedPromise=loadCompanyMaster(MOPSFIN_TWSE_COMPANIES_CSV,"TWSE").catch(error=>{
+    optionalMetadataErrors.push("TWSE company metadata:"+errorText(error));return [] as CompanyMeta[];
+  }).then(meta=>loadTwseOfficial(new Map(meta.map(item=>[item.symbol,item]))));
+  const [twse,tpex]=await Promise.all([listedPromise,otcPromise]);
+  if(tpex.errors.length)optionalMetadataErrors.push(...tpex.errors.map(error=>"TPEx company universe:"+error));
   return {
     version: STABLE_MARKET_TOOLS_VERSION,
     source_contract: STABLE_MARKET_SOURCE_CONTRACT,
@@ -446,7 +459,7 @@ export async function loadStableMarketUniverse(force = false) {
   const now = Date.now();
   if (!force && cachedUniverse && now - cachedUniverse.at < CACHE_TTL_MS) return cachedUniverse.value;
   if (inflightUniverse) return inflightUniverse;
-  inflightUniverse = buildStableMarketUniverse();
+  inflightUniverse = buildStableMarketUniverse(force);
   try {
     const value = await inflightUniverse;
     if (value.usable) cachedUniverse = { at: Date.now(), value };
@@ -651,12 +664,7 @@ async function loadScopedMarket(market: LegacyMarket): Promise<MarketSnapshot> {
     // Display ranking does not depend on optional sector metadata.
     return loadTwseOfficial(new Map());
   }
-  try {
-    const metadata = await loadTpexCompanyMasterWithRetry(() => loadCompanyMaster(MOPSFIN_TPEX_COMPANIES_CSV, "TPEx"), MIN_COVERAGE.TPEx);
-    return loadTpexMopsMis(metadata);
-  } catch (error) {
-    return { market: "TPEx", provider: "UNAVAILABLE", rows: [], raw_count: 0, normalized_count: 0, errors: [errorText(error)] };
-  }
+  return loadSharedTpexSnapshot();
 }
 
 export async function loadScopedMarketRankings(
@@ -665,7 +673,7 @@ export async function loadScopedMarketRankings(
   topN: number,
   loader: (market: LegacyMarket) => Promise<MarketSnapshot> = loadScopedMarket,
 ) {
-  const result = await resolveScopedMarketRankings(markets, MIN_COVERAGE, loader, rows => rankingRows(rows, ranking, topN));
+  const result = await resolveScopedMarketRankings(markets, MIN_COVERAGE, loader, rows => rankingRows(rows, ranking, topN),taipeiSnapshotDate(),{TSE:12_000,OTC:30_000});
   return {
     source: "TWSE official + MOPSFIN/TWSE MIS",
     version: STABLE_MARKET_TOOLS_VERSION,
