@@ -262,7 +262,9 @@ export function registerSharedStockMarketContextTools(server: McpServer, env: En
         dataset_version: version, dataset_hash: receipt.fingerprint, dataset_complete_view: true,
         resolved_date: end, row_count: 1, returned: 1, rows: filtered, provenance };
       return out({ ok: true, source: canonical.source, formal_research_eligible: true,
-        verified_fields: verifiedFields, symbol, start_date, end_date: end, dataset_version: version, provenance,
+        verified_fields: verifiedFields, verification_scope: receipt.verification_scope,
+        blind_universe_membership_proven: receipt.blind_universe_membership_proven,
+        symbol, start_date, end_date: end, dataset_version: version, provenance,
         data: filtered, canonical: { ...canonical, status: "READY", formal_research_eligible: true,
           verification_level: "OFFICIAL_RECEIPT_OHLC_CORE_FINGERPRINT", dataset_version: version,
           provenance, data_as_of: end, daily, intraday_5m: null, error: null }, error: null,
@@ -270,6 +272,7 @@ export function registerSharedStockMarketContextTools(server: McpServer, env: En
     }
     return out({
       ok: canonical.status === "READY",
+      display_usable: filtered.length > 0,
       source: String(canonical.source ?? "OHLC_MCP_GITHUB_CANONICAL_READ"),
       formal_research_eligible: canonical.formal_research_eligible === true,
       symbol,
