@@ -100,7 +100,9 @@ assert.match(stable, /const stablePromise = loadStableMarketUniverse\(\);\s*awai
 console.log("TPEx bounded retry and source error retention: PASS");
 
 
-import { loadScopedMarketRankings } from "../src/v6/stable-market-tools.ts";
+import { resolveScopedMarketRankings } from "../src/v6/scoped-market-ranking.ts";
+assert.match(stable, /resolveScopedMarketRankings\(markets, MIN_COVERAGE, loader/);
+assert.match(stable, /await loadScopedMarketRankings\(markets, ranking, top_n\)/);
 {
   const calls: string[] = [];
   const load = async (market: "TSE" | "OTC") => {
@@ -109,19 +111,19 @@ import { loadScopedMarketRankings } from "../src/v6/stable-market-tools.ts";
     const rows = Array.from({length:400},(_,i)=>({market:"TWSE" as const,symbol:String(1000+i),name:"Fixture",sector:"",open:10,high:10,low:10,close:10,previous_close:9,change:1,change_percent:1,trade_volume:100,trade_value:1000,last_updated:null,source:"fixture",trade_value_basis:"official" as const}));
     return {market:"TWSE" as const,provider:"fixture",rows,raw_count:rows.length,normalized_count:rows.length,errors:[]};
   };
-  const only = await loadScopedMarketRankings(["TSE"],"volume",3,load);
+  const only = await resolveScopedMarketRankings(["TSE"],{TWSE:400,TPEx:250},load,rows=>rows.slice(0,3));
   assert.deepEqual(calls,["TSE"],"do not fetch an unrequested market");
   assert.equal(only.status,"READY");
   assert.equal(only.full_market_usable,false);
   assert.equal(only.results[0].data?.length,3);
   calls.length=0;
-  const both = await loadScopedMarketRankings(["TSE","OTC"],"volume",3,load);
+  const both = await resolveScopedMarketRankings(["TSE","OTC"],{TWSE:400,TPEx:250},load,rows=>rows.slice(0,3));
   assert.equal(both.status,"PARTIAL");
   assert.equal(both.full_market_usable,false);
   assert.equal(both.results[0].status,"READY");
   assert.equal(both.results[1].status,"UNAVAILABLE");
   assert.equal(both.results[1].data,null);
-  const failed = await loadScopedMarketRankings(["OTC"],"volume",3,load);
+  const failed = await resolveScopedMarketRankings(["OTC"],{TWSE:400,TPEx:250},load,rows=>rows.slice(0,3));
   assert.equal(failed.status,"UNAVAILABLE");
   assert.equal(failed.results[0].data,null);
 }
