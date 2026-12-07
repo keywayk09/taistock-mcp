@@ -145,3 +145,15 @@ assert.equal(networkFail.retryable_transport_error, true);
 assert.equal(networkFail.transport_error_class, "TRANSIENT_TRANSPORT");
 
 console.log("formal-blind-ohlc-reader: PASS");
+
+import {spawnSync} from "node:child_process";
+import {readFileSync} from "node:fs";
+{
+ const result=spawnSync("python3",["scripts/check-formal-blind-canary.py","--self-test"],{encoding:"utf8"});
+ assert.equal(result.status,0,result.stderr);assert.match(result.stdout,/strict gates: PASS/);
+ const workflow=readFileSync(".github/workflows/formal-blind-production-canary.yml","utf8");
+ assert.match(workflow,/--output "\$body" --write-out '%\{http_code\}'/);
+ assert.match(workflow,/check-formal-blind-canary\.py "\$code" "\$body"/);
+ assert.doesNotMatch(workflow,/cat \/tmp\/formal-blind-canary\.json/);
+ console.log("FORMAL production canary preserves blocked HTTP diagnostics without row leakage: PASS");
+}
