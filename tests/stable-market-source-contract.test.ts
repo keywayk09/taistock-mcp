@@ -174,3 +174,39 @@ import { parseTwseDatedMarket, loadTwseDatedMarket } from "../src/v6/twse-dated-
 assert.match(stable,/selectTwseOfficialSnapshot\(await loadTwseOpenApi\(meta\), meta\)/);
 assert.match(stable,/Math\.ceil\(primary\.normalized_count \* 0\.98\)/);
 console.log("TWSE dated official fallback parser and stale-date rejection: PASS");
+
+import { SourceTransportBreaker, isSourceTransportFailure } from "../src/v6/source-transport-breaker.ts";
+{
+  let clock=0,calls=0;
+  const circuit=new SourceTransportBreaker(2,60_000,()=>clock);
+  const failed=async()=>{calls++;throw Error("TPEX_3INSTI_OPENAPI_redirect_302:https://www.tpex.org.tw/errors")};
+  await assert.rejects(circuit.read("institutional",failed,isSourceTransportFailure),/redirect_302/);
+  await assert.rejects(circuit.read("institutional",failed,isSourceTransportFailure),/redirect_302/);
+  await assert.rejects(circuit.read("institutional",failed,isSourceTransportFailure),/SOURCE_CIRCUIT_OPEN/);
+  assert.equal(calls,2);
+  assert.equal(await circuit.read("margin",async()=>123,isSourceTransportFailure),123);
+  clock=60_000;
+  let release!:(value:number)=>void;
+  const probe=circuit.read("institutional",()=>new Promise<number>(resolve=>{release=resolve}),isSourceTransportFailure);
+  await assert.rejects(circuit.read("institutional",failed,isSourceTransportFailure),/SOURCE_CIRCUIT_OPEN/);
+  release(42);assert.equal(await probe,42);
+  assert.equal(await circuit.read("institutional",async()=>43,isSourceTransportFailure),43);
+  for(let i=0;i<4;i++)await assert.rejects(circuit.read("semantic",async()=>{throw Error("source_date_mismatch")},isSourceTransportFailure),/source_date_mismatch/);
+  assert.equal(await circuit.read("semantic",async()=>7,isSourceTransportFailure),7);
+  await assert.rejects(circuit.read("retry",failed,isSourceTransportFailure),/redirect/);
+  await assert.rejects(circuit.read("retry",failed,isSourceTransportFailure),/redirect/);
+  clock+=60_000;
+  await assert.rejects(circuit.read("retry",failed,isSourceTransportFailure),/redirect/);
+  await assert.rejects(circuit.read("retry",failed,isSourceTransportFailure),/SOURCE_CIRCUIT_OPEN/);
+  assert.equal(isSourceTransportFailure(Error("TPEX_RELAY_MANIFEST_http_404:Not Found")),false);
+  assert.equal(isSourceTransportFailure(Error("TPEX_http_429:rate limit")),true);
+  assert.equal(isSourceTransportFailure(new DOMException("timeout","TimeoutError")),true);
+}
+{
+  const fields=["證券代號","證券名稱","成交股數","成交金額","開盤價","最高價","最低價","收盤價","漲跌(+/-)","漲跌價差"];
+  const row=["2330","台積電","10000","1010000","100","103","99","101","+","1"];
+  const etf=[...row];etf[0]="0050";etf[1]="元大台灣50";
+  const rows=parseTwseDatedMarket({stat:"OK",date:"20261207",tables:[{fields,data:[row,etf]}]},"2026-12-07",1,new Map());
+  assert.deepEqual(rows.map(r=>r.symbol),["2330"]);
+}
+console.log("TPEx transport circuit isolation, half-open recovery and ETF exclusion: PASS");
