@@ -71,12 +71,15 @@ function projectTradeTape(live: any, symbol: string) {
     .map(normalizeTapeRow)
     .filter((row: TapeRow) => row.time !== null && row.price !== null && row.size !== null);
   const metadata = rec(live?.trade_tape);
-  const status = rows.length > 0 ? "READY" : live?.status === "DEGRADED" ? "DEGRADED" : "UNAVAILABLE";
+  const fresh = live?.stream?.trade_fresh === true && live?.live_status === "READY";
+  const status = rows.length > 0 ? (fresh ? "READY" : "DEGRADED") : live?.status === "DEGRADED" ? "DEGRADED" : "UNAVAILABLE";
   return {
     status,
     source: String(live?.source ?? "FUGLE_REST_READ_ONLY"),
     symbol,
     live_status: String(live?.live_status ?? "LIVE_UNAVAILABLE"),
+    decision_eligible: fresh && live?.decision_eligible === true,
+    snapshot_status: live?.stream?.snapshot_status ?? null,
     recent_trades: rows,
     trade_tape: {
       window_ms: Number(metadata.window_ms ?? 0),
@@ -111,7 +114,7 @@ async function fugleRestQuoteFallback(env: Env, symbol: string, type: "normal" |
   const url = new URL(`https://api.fugle.tw/marketdata/v1.0/stock/intraday/quote/${encodeURIComponent(symbol)}`);
   if (type === "oddlot") url.searchParams.set("type", "oddlot");
   try {
-    const response = await fetch(url, { headers: { Accept: "application/json", "X-API-KEY": key } });
+    const response = await fetch(url, { headers: { Accept: "application/json", "X-API-KEY": key }, signal: AbortSignal.timeout(8_000) });
     const text = await response.text();
     let body: any = text;
     try { body = text ? JSON.parse(text) : null; } catch {}
