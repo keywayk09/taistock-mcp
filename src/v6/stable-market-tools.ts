@@ -309,7 +309,7 @@ function chunked<T>(items: T[], size: number) {
   return output;
 }
 
-async function fetchMisOtcBatch(symbols: string[], timeoutMs: number) {
+async function fetchMisOtcBatch(symbols: string[], timeoutMs: number): Promise<Obj[]> {
   const url = new URL(TWSE_MIS_URL);
   url.searchParams.set("ex_ch", symbols.map((symbol) => `otc_${symbol}.tw`).join("|"));
   url.searchParams.set("json", "1");
@@ -331,7 +331,7 @@ async function fetchMisOtcBatch(symbols: string[], timeoutMs: number) {
   if (String(body?.rtcode ?? "0000") !== "0000") {
     throw new Error(`TWSE MIS OTC rtcode=${String(body?.rtcode)} ${String(body?.rtmessage ?? "")}`);
   }
-  return Array.isArray(body?.msgArray) ? body.msgArray.map(rec) : [];
+  return Array.isArray(body?.msgArray) ? (body.msgArray as unknown[]).map(rec) : [];
 }
 
 function normalizeMisOtcRow(raw: Obj, fallback: CompanyMeta): StableSnapshotRow | null {
@@ -367,7 +367,7 @@ async function loadTpexMopsMis(universe: CompanyMeta[]): Promise<MarketSnapshot>
     if (universe.length < MIN_COVERAGE.TPEx) throw new Error(`MOPSFIN TPEx ordinary-stock universe only ${universe.length}`);
     const meta = new Map(universe.map((item) => [item.symbol, item]));
     const batches = chunked(universe.map((item) => item.symbol), MIS_BATCH_SIZE);
-    const {results,recovered}=await loadMisBatchesWithRecovery(batches,MIS_MAX_CONCURRENCY,fetchMisOtcBatch);
+    const {results,recovered}=await loadMisBatchesWithRecovery<Obj>(batches,MIS_MAX_CONCURRENCY,fetchMisOtcBatch);
     const raw: Obj[] = [];
     const errors: string[] = [];
     results.forEach((result, index) => {

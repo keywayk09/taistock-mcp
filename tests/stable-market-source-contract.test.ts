@@ -14,7 +14,7 @@ assert.match(stable, /mopsfin\.twse\.com\.tw\/opendata\/t187ap03_O\.csv/);
 assert.match(stable, /mis\.twse\.com\.tw\/stock\/api\/getStockInfo\.jsp/);
 assert.match(stable, /MOPSFIN_COMPANY_MASTER_MIS_OTC/);
 assert.match(stable, /const MIS_MAX_CONCURRENCY = 5/);
-assert.match(stable, /loadMisBatchesWithRecovery\(batches,MIS_MAX_CONCURRENCY,fetchMisOtcBatch\)/);
+assert.match(stable, /loadMisBatchesWithRecovery<Obj>\(batches,MIS_MAX_CONCURRENCY,fetchMisOtcBatch\)/);
 assert.match(stable, /const MIN_TPEX_COMPLETENESS_RATIO = 0\.98/);
 assert.match(stable, /completenessRatio < MIN_TPEX_COMPLETENESS_RATIO/);
 assert.match(stable, /twse\.errors\.length === 0/);
