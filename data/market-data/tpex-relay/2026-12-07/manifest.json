@@ -1,11 +1,7 @@
 {
   "canonical_storage": "keywayk09/tv-papertrader main/data",
-  "capture_errors": {
-    "margin": "RuntimeError: TPEX_MARGIN_WATCHDOG_exact_date_empty",
-    "sbl_balance": "RuntimeError: TPEX_SBL_WATCHDOG_exact_date_empty",
-    "sbl_volume": "RuntimeError: TPEX_SBL_WATCHDOG_exact_date_empty"
-  },
-  "captured_at_utc": "2026-12-07T11:35:01.137998Z",
+  "capture_errors": {},
+  "captured_at_utc": "2026-12-07T13:57:35.915300Z",
   "datasets": {
     "institutional": {
       "endpoint": "https://www.tpex.org.tw/www/zh-tw/insti/dailyTrade?type=Daily&sect=EW&date=115%2F12%2F07&id=&response=json",
@@ -13,16 +9,33 @@
       "row_count": 872,
       "sha256": "52cc44228d390d72429ec02cf5bfa91e85ff6a465743085f4870a5b57efb2c13",
       "source_date": "2026-12-07"
+    },
+    "margin": {
+      "endpoint": "https://www.tpex.org.tw/www/zh-tw/margin/balance?date=115%2F12%2F07&id=&response=json",
+      "file": "margin.json",
+      "row_count": 925,
+      "sha256": "0732c67f05a0d4f519b40ce7b81c5a37eb5164ac2cc871c07f308df5622375a7",
+      "source_date": "2026-12-07"
+    },
+    "sbl_balance": {
+      "endpoint": "https://www.tpex.org.tw/www/zh-tw/margin/sbl?date=2026%2F12%2F07&id=&response=json",
+      "file": "sbl_balance.json",
+      "row_count": 936,
+      "sha256": "00edd9d9517a62386dca3f448e29990ea8f2521c3019063592d627491cf44bab",
+      "source_date": "2026-12-07"
+    },
+    "sbl_volume": {
+      "endpoint": "https://www.tpex.org.tw/www/zh-tw/margin/sbl?date=2026%2F12%2F07&id=&response=json",
+      "file": "sbl_volume.json",
+      "row_count": 936,
+      "sha256": "c4aab692220396f9c470eb273d4319ebf0a219dbdab2b4273d9eb051abaefb03",
+      "source_date": "2026-12-07"
     }
   },
-  "missing_datasets": [
-    "margin",
-    "sbl_balance",
-    "sbl_volume"
-  ],
+  "missing_datasets": [],
   "schema": "TPEX_OFFICIAL_RELAY_V2",
   "source_owner": "TPEx",
-  "status": "PARTIAL",
+  "status": "COMPLETE",
   "trade_date": "2026-12-07",
-  "transport": "GitHub hosted runner exact-date watchdog"
+  "transport": "GitHub hosted runner exact-date official TPEx JSON API with legacy official fallback"
 }
