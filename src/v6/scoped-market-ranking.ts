@@ -10,12 +10,12 @@ export async function resolveScopedMarketRankings<Row extends {last_updated: str
   loader: (market: RequestedMarket) => Promise<Snapshot<Row>>,
   rank: (rows: Row[]) => Ranked[],
   expectedDate = taipeiSnapshotDate(),
-  timeoutMs = 12_000,
+  timeoutMs: number | Record<RequestedMarket,number> = 12_000,
 ) {
   const requested = [...new Set(markets)];
   const results = await Promise.all(requested.map(async market => {
     const expectedMarket = market === "TSE" ? "TWSE" : "TPEx";
-    const snapshot = await boundedOptionalRead(() => loader(market), timeoutMs, reason => ({
+    const snapshot = await boundedOptionalRead(() => loader(market), typeof timeoutMs==="number"?timeoutMs:timeoutMs[market], reason => ({
       market: expectedMarket, provider: "UNAVAILABLE", rows: [] as Row[], normalized_count: 0,
       errors: [reason], fallback_errors: [] as string[],
     }));

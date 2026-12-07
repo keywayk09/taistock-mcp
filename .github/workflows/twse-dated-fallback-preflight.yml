@@ -29,3 +29,26 @@ jobs:
           const rows=await loadTwseDatedMarket(date,minimum,new Map());
           console.log(JSON.stringify({date,primary_count:count,minimum,dated_count:rows.length,coverage:rows.length/count,sample:rows.find(r=>r.symbol==='2330'),read_only:true}));
           JS
+      - name: Compare official OTC company master symbol sets
+        run: |
+          python3 - <<'PY'
+          import csv,io,json,urllib.request,re,datetime,zoneinfo
+          def read(url):
+              req=urllib.request.Request(url,headers={'User-Agent':'taistock-mcp-read-only-preflight/1.0','Accept':'*/*'})
+              with urllib.request.urlopen(req,timeout=10) as r:
+                  return r.read().decode('utf-8-sig')
+          csv_rows=list(csv.DictReader(io.StringIO(read('https://mopsfin.twse.com.tw/opendata/t187ap03_O.csv'))))
+          raw=json.loads(read('https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap03_O'))
+          assert isinstance(raw,list) and raw
+          def ordinary(code,name):
+              return re.fullmatch(r'[1-9][0-9]{3}',code) and not re.search(r'ETF|ETN|指數|債券|債|權證|正2|反1|槓桿|特別股',name,re.I)
+          a={str(r['公司代號']).strip() for r in csv_rows if ordinary(str(r['公司代號']).strip(),str(r['公司簡稱']).strip())}
+          b={str(r['SecuritiesCompanyCode']).strip() for r in raw if ordinary(str(r['SecuritiesCompanyCode']).strip(),str(r['CompanyAbbreviation']).strip())}
+          today=datetime.datetime.now(zoneinfo.ZoneInfo('Asia/Taipei')).date()
+          expected=f'{today.year-1911}{today.month:02d}{today.day:02d}'
+          assert {str(r['Date']).strip() for r in raw}=={expected},'OTC_JSON_SOURCE_DATE_MISMATCH'
+          assert len(a)>=881 and len(b)>=881
+          overlap=len(a&b)/max(len(a),len(b))
+          print(json.dumps({'source_date':str(today),'csv_count':len(a),'json_count':len(b),'intersection':len(a&b),'overlap':overlap,'csv_only':sorted(a-b),'json_only':sorted(b-a),'read_only':True}))
+          assert overlap>=.98,'OTC_COMPANY_MASTER_ID_OVERLAP'
+          PY

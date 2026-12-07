@@ -93,8 +93,9 @@ import { loadTpexCompanyMasterWithRetry } from "../src/v6/tpex-company-master-re
   }, 3, async () => {}), [1, 2, 3]);
   assert.equal(calls, 1);
 }
-assert.match(stable, /loadTpexCompanyMasterWithRetry\(\(\) => loadCompanyMaster\(MOPSFIN_TPEX_COMPANIES_CSV/);
-assert.match(stable, /errors: \[errorText\(otcMetaResult\.reason\)\]/);
+assert.match(stable, /loadTpexCompanyMasterWithFallback\(/);
+assert.match(stable, /loadSharedTpexSnapshot\(force\)/);
+assert.match(stable, /return loadSharedTpexSnapshot\(\)/);
 assert.match(stable, /if \(inflightUniverse\) return inflightUniverse/);
 assert.match(stable, /const stablePromise = loadStableMarketUniverse\(\);\s*await stablePromise\.catch/);
 console.log("TPEx bounded retry and source error retention: PASS");
@@ -231,3 +232,33 @@ import { SourceTransportBreaker, isSourceTransportFailure } from "../src/v6/sour
 }
 console.log("TPEx transport circuit isolation, half-open recovery and ETF exclusion: PASS");
 console.log("TPEx stale in-flight completion cannot reset or extend circuit: PASS");
+
+import {parseTpexCompanyMasterJson,loadTpexCompanyMasterWithFallback,createTpexSnapshotLoader,TPEX_FALLBACK_MINIMUM} from "../src/v6/tpex-company-master-recovery.ts";
+{
+ const day="2026-12-07";
+ const row={Date:"1151207",SecuritiesCompanyCode:"5347",CompanyAbbreviation:"世界",SecuritiesIndustryCode:"24"};
+ assert.deepEqual(parseTpexCompanyMasterJson([row,{...row,SecuritiesCompanyCode:"0050"}],day,1),[{symbol:"5347",name:"世界",sector:"24"}]);
+ assert.throws(()=>parseTpexCompanyMasterJson([row,row],day,1),/DUPLICATE/);
+ assert.throws(()=>parseTpexCompanyMasterJson([{...row,Date:"1151204"}],day,1),/DATE_UNVERIFIED/);
+ assert.throws(()=>parseTpexCompanyMasterJson([row],day),/COVERAGE/);
+ assert.equal(TPEX_FALLBACK_MINIMUM,881);
+ let primary=0,backup=0;
+ const recovered=await loadTpexCompanyMasterWithFallback(async()=>{primary++;throw Error("timeout")},async()=>{backup++;return [row]},1);
+ assert.equal(recovered.source,"TPEX_OPENAPI");assert.equal(recovered.primary_error,"timeout");
+ assert.equal(primary,1);assert.equal(backup,1);
+ assert.equal((await loadTpexCompanyMasterWithFallback(async()=>[row],async()=>{throw Error("unused")},1)).source,"MOPSFIN");
+ await assert.rejects(loadTpexCompanyMasterWithFallback(async()=>[],async()=>{throw Error("bad date")},1),/ordinary-stock universe.*bad date/);
+ let clock=Date.parse(day+"T00:00:00Z"),calls=0;
+ const shared=createTpexSnapshotLoader(async()=>{calls++;return {ok:true}},v=>v.ok,15_000,()=>clock);
+ await Promise.all([shared(),shared(true),shared()]);assert.equal(calls,1);
+ await shared();assert.equal(calls,1);
+ clock+=15_001;await shared();assert.equal(calls,2);
+ clock+=86_400_000;await shared();assert.equal(calls,3);
+ let badCalls=0;const failed=createTpexSnapshotLoader(async()=>{badCalls++;return {ok:false}},v=>v.ok);
+ await failed();await failed();assert.equal(badCalls,2);
+ const limits=await resolveScopedMarketRankings(["TSE","OTC"],{TWSE:1,TPEx:1},async market=>{
+   await new Promise(r=>setTimeout(r,20));return {market:market==="TSE"?"TWSE" as const:"TPEx" as const,provider:"fixture",rows:[{last_updated:day}],normalized_count:1,errors:[]};
+ },rows=>rows,day,{TSE:5,OTC:100});
+ assert.equal(limits.results[0].status,"UNAVAILABLE");assert.equal(limits.results[1].status,"READY");
+}
+console.log("TPEx alternate official company master, date/identity gates, shared snapshot and market deadline: PASS");
