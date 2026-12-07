@@ -14,6 +14,7 @@ import { loadTpexCompanyMasterWithFallback, loadTpexCompanyMasterJson, createTpe
 import { resolveScopedMarketRankings } from "./scoped-market-ranking";
 import { inspectMarketSnapshotDate, taipeiSnapshotDate } from "./market-snapshot-date";
 import { loadTwseDatedMarket } from "./twse-dated-market-fallback";
+import { loadMisBatchesWithRecovery } from "./mis-batch-recovery";
 
 /**
  * Frozen full-market source contract.
@@ -308,7 +309,7 @@ function chunked<T>(items: T[], size: number) {
   return output;
 }
 
-async function fetchMisOtcBatch(symbols: string[]) {
+async function fetchMisOtcBatch(symbols: string[], timeoutMs: number) {
   const url = new URL(TWSE_MIS_URL);
   url.searchParams.set("ex_ch", symbols.map((symbol) => `otc_${symbol}.tw`).join("|"));
   url.searchParams.set("json", "1");
@@ -321,7 +322,7 @@ async function fetchMisOtcBatch(symbols: string[]) {
       Referer: "https://mis.twse.com.tw/stock/index.jsp",
       "User-Agent": USER_AGENT,
     },
-  });
+  }, timeoutMs);
   const text = await response.text();
   if (!response.ok) throw new Error(`TWSE MIS OTC HTTP ${response.status}: ${text.slice(0, 180)}`);
   let body: any;
@@ -366,17 +367,7 @@ async function loadTpexMopsMis(universe: CompanyMeta[]): Promise<MarketSnapshot>
     if (universe.length < MIN_COVERAGE.TPEx) throw new Error(`MOPSFIN TPEx ordinary-stock universe only ${universe.length}`);
     const meta = new Map(universe.map((item) => [item.symbol, item]));
     const batches = chunked(universe.map((item) => item.symbol), MIS_BATCH_SIZE);
-    const results: PromiseSettledResult<Obj[]>[] = new Array(batches.length);
-    let cursor = 0;
-    const workers = Array.from({ length: Math.min(MIS_MAX_CONCURRENCY, batches.length) }, async () => {
-      while (true) {
-        const index = cursor++;
-        if (index >= batches.length) return;
-        try { results[index] = { status: "fulfilled", value: await fetchMisOtcBatch(batches[index]) }; }
-        catch (reason) { results[index] = { status: "rejected", reason }; }
-      }
-    });
-    await Promise.all(workers);
+    const {results,recovered}=await loadMisBatchesWithRecovery(batches,MIS_MAX_CONCURRENCY,fetchMisOtcBatch);
     const raw: Obj[] = [];
     const errors: string[] = [];
     results.forEach((result, index) => {
@@ -404,6 +395,7 @@ async function loadTpexMopsMis(universe: CompanyMeta[]): Promise<MarketSnapshot>
       raw_count: raw.length,
       normalized_count: rows.length,
       errors,
+      fallback_errors: recovered,
     };
   } catch (error) {
     return { market: "TPEx", provider: "UNAVAILABLE", rows: [], raw_count: 0, normalized_count: 0, errors: [errorText(error)] };

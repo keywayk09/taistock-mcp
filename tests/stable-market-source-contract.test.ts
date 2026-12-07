@@ -14,7 +14,7 @@ assert.match(stable, /mopsfin\.twse\.com\.tw\/opendata\/t187ap03_O\.csv/);
 assert.match(stable, /mis\.twse\.com\.tw\/stock\/api\/getStockInfo\.jsp/);
 assert.match(stable, /MOPSFIN_COMPANY_MASTER_MIS_OTC/);
 assert.match(stable, /const MIS_MAX_CONCURRENCY = 5/);
-assert.match(stable, /Math\.min\(MIS_MAX_CONCURRENCY, batches\.length\)/);
+assert.match(stable, /loadMisBatchesWithRecovery\(batches,MIS_MAX_CONCURRENCY,fetchMisOtcBatch\)/);
 assert.match(stable, /const MIN_TPEX_COMPLETENESS_RATIO = 0\.98/);
 assert.match(stable, /completenessRatio < MIN_TPEX_COMPLETENESS_RATIO/);
 assert.match(stable, /twse\.errors\.length === 0/);
@@ -262,3 +262,34 @@ import {parseTpexCompanyMasterJson,loadTpexCompanyMasterWithFallback,createTpexS
  assert.equal(limits.results[0].status,"UNAVAILABLE");assert.equal(limits.results[1].status,"READY");
 }
 console.log("TPEx alternate official company master, date/identity gates, shared snapshot and market deadline: PASS");
+
+import {loadMisBatchesWithRecovery,MIS_FIRST_TIMEOUT_MS,MIS_RETRY_TIMEOUT_MS} from "../src/v6/mis-batch-recovery.ts";
+{
+ const batches=Array.from({length:9},(_,i)=>Array.from({length:100},(_,j)=>String(1000+100*i+j)));
+ const calls=new Map<string,number>();let active=0,peak=0;
+ const good=await loadMisBatchesWithRecovery(batches,5,async(symbols,timeout)=>{
+   const key=symbols[0],n=(calls.get(key)??0)+1;calls.set(key,n);
+   assert.equal(timeout,n===1?MIS_FIRST_TIMEOUT_MS:MIS_RETRY_TIMEOUT_MS);
+   active++;peak=Math.max(peak,active);await Promise.resolve();active--;
+   if(key==="1200"&&n===1)throw new DOMException("fixture timeout","TimeoutError");
+   return symbols;
+ });
+ assert.equal(peak,5);assert.equal(calls.size,9);assert.equal([...calls.values()].reduce((a,b)=>a+b,0),10);
+ assert.equal(calls.get("1200"),2);assert.equal(good.recovered.length,1);
+ assert.equal(good.results.flatMap(r=>r.status==="fulfilled"?r.value:[]).length,900);
+ const both=await loadMisBatchesWithRecovery(batches,5,async symbols=>{
+   if(symbols[0]==="1200")throw new DOMException("persistent","TimeoutError");return symbols;
+ });
+ assert.equal(both.results[2].status,"rejected");
+ if(both.results[2].status==="rejected")assert.match(String(both.results[2].reason),/initial: persistent; retry: persistent/);
+ let semantic=0;
+ const invalid=await loadMisBatchesWithRecovery(batches,5,async symbols=>{
+   if(symbols[0]==="1200"){semantic++;throw Error("TWSE MIS OTC returned invalid JSON");}return symbols;
+ });
+ assert.equal(semantic,1);assert.equal(invalid.results[2].status,"rejected");
+ let outage=0;
+ const down=await loadMisBatchesWithRecovery(batches,5,async()=>{outage++;throw new DOMException("down","TimeoutError")});
+ assert.equal(outage,9);assert.equal(down.recovered.length,0);
+ assert.ok(down.results.every(r=>r.status==="rejected"));
+}
+console.log("MIS targeted failed-batch recovery, concurrency bound and broad outage fail-closed: PASS");
