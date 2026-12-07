@@ -19,7 +19,7 @@ assert.match(stable, /const MIN_TPEX_COMPLETENESS_RATIO = 0\.98/);
 assert.match(stable, /completenessRatio < MIN_TPEX_COMPLETENESS_RATIO/);
 assert.match(stable, /twse\.errors\.length === 0/);
 assert.match(stable, /tpex\.errors\.length === 0/);
-assert.match(stable, /const breadth = universe\?\.usable \? aggregateMarket\(universe\.rows\) : null/);
+assert.match(stable, /const breadth = universe\?\.usable && stableUniverseDateQuality\(universe\)\.current_date_eligible \? aggregateMarket\(universe\.rows\) : null/);
 
 // Permanent regression guard: these historically blocked Cloudflare egress or
 // required a broken token. They may remain elsewhere for optional/individual
@@ -108,23 +108,40 @@ assert.match(stable, /await loadScopedMarketRankings\(markets, ranking, top_n\)/
   const load = async (market: "TSE" | "OTC") => {
     calls.push(market);
     if (market === "OTC") throw new Error("TPEx unavailable");
-    const rows = Array.from({length:400},(_,i)=>({market:"TWSE" as const,symbol:String(1000+i),name:"Fixture",sector:"",open:10,high:10,low:10,close:10,previous_close:9,change:1,change_percent:1,trade_volume:100,trade_value:1000,last_updated:null,source:"fixture",trade_value_basis:"official" as const}));
+    const rows = Array.from({length:400},(_,i)=>({market:"TWSE" as const,symbol:String(1000+i),name:"Fixture",sector:"",open:10,high:10,low:10,close:10,previous_close:9,change:1,change_percent:1,trade_volume:100,trade_value:1000,last_updated:"1151207",source:"fixture",trade_value_basis:"official" as const}));
     return {market:"TWSE" as const,provider:"fixture",rows,raw_count:rows.length,normalized_count:rows.length,errors:[]};
   };
-  const only = await resolveScopedMarketRankings(["TSE"],{TWSE:400,TPEx:250},load,rows=>rows.slice(0,3));
+  const only = await resolveScopedMarketRankings(["TSE"],{TWSE:400,TPEx:250},load,rows=>rows.slice(0,3),"2026-12-07");
   assert.deepEqual(calls,["TSE"],"do not fetch an unrequested market");
   assert.equal(only.status,"READY");
   assert.equal(only.full_market_usable,false);
   assert.equal(only.results[0].data?.length,3);
   calls.length=0;
-  const both = await resolveScopedMarketRankings(["TSE","OTC"],{TWSE:400,TPEx:250},load,rows=>rows.slice(0,3));
+  const both = await resolveScopedMarketRankings(["TSE","OTC"],{TWSE:400,TPEx:250},load,rows=>rows.slice(0,3),"2026-12-07");
   assert.equal(both.status,"PARTIAL");
   assert.equal(both.full_market_usable,false);
   assert.equal(both.results[0].status,"READY");
   assert.equal(both.results[1].status,"UNAVAILABLE");
   assert.equal(both.results[1].data,null);
-  const failed = await resolveScopedMarketRankings(["OTC"],{TWSE:400,TPEx:250},load,rows=>rows.slice(0,3));
+  const failed = await resolveScopedMarketRankings(["OTC"],{TWSE:400,TPEx:250},load,rows=>rows.slice(0,3),"2026-12-07");
   assert.equal(failed.status,"UNAVAILABLE");
   assert.equal(failed.results[0].data,null);
 }
 console.log("Requested market isolation and explicit partial ranking output: PASS");
+
+import { normalizeSnapshotDate, inspectMarketSnapshotDate } from "../src/v6/market-snapshot-date.ts";
+assert.equal(normalizeSnapshotDate("1151204"),"2026-12-04");
+assert.equal(normalizeSnapshotDate("20261207 13:30:00"),"2026-12-07");
+assert.equal(normalizeSnapshotDate("20260230"),null);
+assert.equal(inspectMarketSnapshotDate([{last_updated:"1151204"}],"2026-12-07").date_status,"HISTORICAL_SNAPSHOT");
+assert.equal(inspectMarketSnapshotDate([{last_updated:"1151207"},{last_updated:"1151204"}],"2026-12-07").date_status,"MIXED_DATES");
+assert.equal(inspectMarketSnapshotDate([{last_updated:null}],"2026-12-07").date_status,"DATE_UNVERIFIED");
+assert.equal(inspectMarketSnapshotDate([{last_updated:"1151208"}],"2026-12-07").date_status,"FUTURE_DATE_INVALID");
+{
+  const snapshot=(date:string)=>({market:"TWSE" as const,provider:"fixture",normalized_count:1,rows:[{last_updated:date}],errors:[]});
+  const old=await resolveScopedMarketRankings(["TSE"],{TWSE:1,TPEx:1},async()=>snapshot("1151204"),rows=>rows,"2026-12-07");
+  assert.equal(old.status,"HISTORICAL_ONLY");assert.equal(old.results[0].data,null);assert.equal(old.results[0].historical_data?.length,1);assert.equal(old.results[0].decision_eligible,false);
+  const slow=await resolveScopedMarketRankings(["TSE"],{TWSE:1,TPEx:1},()=>new Promise<ReturnType<typeof snapshot>>(()=>{}),rows=>rows,"2026-12-07",5);
+  assert.equal(slow.status,"UNAVAILABLE");assert.match(slow.results[0].errors[0],/DEADLINE_EXCEEDED/);
+}
+console.log("Market date identity and ranking response deadline: PASS");

@@ -146,13 +146,16 @@ const publicAppHandler = {
     }
 
     if (url.pathname === "/health/full-market" && request.method === "GET") {
-      const { loadStableMarketUniverse, STABLE_MARKET_SOURCE_CONTRACT, STABLE_MARKET_TOOLS_VERSION } = await import("./v6/stable-market-tools");
+      const { loadStableMarketUniverse, stableUniverseDateQuality, STABLE_MARKET_SOURCE_CONTRACT, STABLE_MARKET_TOOLS_VERSION } = await import("./v6/stable-market-tools");
       // Production smoke retries and concurrent health readers must share the
       // same bounded external fan-out instead of starting a fresh MIS sweep.
       const result = await loadStableMarketUniverse();
       return Response.json({
         status: result.usable ? "ok" : "degraded",
         usable: result.usable,
+        coverage_only: true,
+        date_quality: stableUniverseDateQuality(result),
+        current_date_eligible: stableUniverseDateQuality(result).current_date_eligible,
         version: STABLE_MARKET_TOOLS_VERSION,
         source_contract: STABLE_MARKET_SOURCE_CONTRACT,
         retrieved_at: result.retrieved_at,

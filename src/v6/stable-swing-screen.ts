@@ -12,6 +12,7 @@ import {
 } from "./common";
 import {
   loadStableMarketUniverse,
+  stableUniverseDateQuality,
   STABLE_MARKET_SOURCE_CONTRACT,
   type StableSnapshotRow,
 } from "./stable-market-tools";
@@ -187,18 +188,20 @@ export async function runStableSwingScreen(env: Env, input: { mode?: Mode; top_n
   const topN = Math.max(1, Math.min(20, Math.floor(input.top_n ?? 8)));
   const cfg = MODE[mode];
   const universe = await loadStableMarketUniverse();
-  if (!universe.usable) {
+  const dateQuality = stableUniverseDateQuality(universe);
+  if (!universe.usable || !dateQuality.current_date_eligible) {
     return {
       version: STABLE_SWING_SCREEN_VERSION,
       source_contract: STABLE_MARKET_SOURCE_CONTRACT,
       status: "DATA_UNAVAILABLE",
       candidates: [],
+      date_quality: dateQuality,
       coverage: {
         listed: universe.TWSE.normalized_count,
         otc: universe.TPEx.normalized_count,
       },
       errors: [...universe.TWSE.errors, ...universe.TPEx.errors],
-      message: "全市場資料未達完整門檻；不把抓不到資料誤判成今天沒有標的。",
+      message: "全市場資料未達完整或同日門檻；不把抓不到資料或舊資料誤判成今天沒有標的。",
     };
   }
 

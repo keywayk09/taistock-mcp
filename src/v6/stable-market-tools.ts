@@ -12,6 +12,7 @@ import {
 import { probeGitHubDataRead } from "./github-user-data";
 import { loadTpexCompanyMasterWithRetry } from "./tpex-company-master-recovery";
 import { resolveScopedMarketRankings } from "./scoped-market-ranking";
+import { inspectMarketSnapshotDate, taipeiSnapshotDate } from "./market-snapshot-date";
 
 /**
  * Frozen full-market source contract.
@@ -184,13 +185,8 @@ function parseCsv(text: string) {
 }
 
 async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs = 10_000) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    return await fetch(url, { ...init, signal: controller.signal });
-  } finally {
-    clearTimeout(timer);
-  }
+  // The signal remains active while callers consume the response body.
+  return fetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
 }
 
 async function loadCompanyMaster(url: string, market: StableMarket) {
@@ -431,6 +427,12 @@ export async function loadStableMarketUniverse(force = false) {
   }
 }
 
+export function stableUniverseDateQuality(universe: StableMarketUniverse, expectedDate = taipeiSnapshotDate()) {
+  const listed = inspectMarketSnapshotDate(universe.TWSE.rows, expectedDate);
+  const otc = inspectMarketSnapshotDate(universe.TPEx.rows, expectedDate);
+  return { expected_date: expectedDate, listed, otc, current_date_eligible: universe.usable && listed.current_date_eligible && otc.current_date_eligible };
+}
+
 function marketRows(universe: StableMarketUniverse, legacyMarket: LegacyMarket) {
   return legacyMarket === "TSE" ? universe.TWSE.rows : universe.TPEx.rows;
 }
@@ -601,6 +603,9 @@ async function healthData(env: Env, testSymbol: string) {
     version: STABLE_MARKET_TOOLS_VERSION,
     source_contract: STABLE_MARKET_SOURCE_CONTRACT,
     full_market_usable: stable.usable,
+    coverage_only: true,
+    date_quality: stableUniverseDateQuality(stable),
+    current_date_eligible: stableUniverseDateQuality(stable).current_date_eligible,
     data,
     retired_required_dependencies: {
       fugle_market_rankings: "RETIRED_FROM_REQUIRED_PATH",
@@ -614,8 +619,8 @@ async function healthData(env: Env, testSymbol: string) {
 // Display-only ranking requests do not require the unrequested market.
 async function loadScopedMarket(market: LegacyMarket): Promise<MarketSnapshot> {
   if (market === "TSE") {
-    const metadata = await loadCompanyMaster(MOPSFIN_TWSE_COMPANIES_CSV, "TWSE").catch(() => [] as CompanyMeta[]);
-    return loadTwseOfficial(new Map(metadata.map(item => [item.symbol, item])));
+    // Display ranking does not depend on optional sector metadata.
+    return loadTwseOfficial(new Map());
   }
   try {
     const metadata = await loadTpexCompanyMasterWithRetry(() => loadCompanyMaster(MOPSFIN_TPEX_COMPANIES_CSV, "TPEx"), MIN_COVERAGE.TPEx);
@@ -663,6 +668,8 @@ export function registerStableMarketTools(server: McpServer, env: Env) {
   }, async ({ include_sectors, top_sectors }) => {
     const universe = await loadStableMarketUniverse();
     if (!universe.usable) throw new Error(`全市場資料未達完整門檻：TWSE=${universe.TWSE.normalized_count}, TPEx=${universe.TPEx.normalized_count}; ${[...universe.TWSE.errors, ...universe.TPEx.errors].join("; ")}`);
+    const dateQuality = stableUniverseDateQuality(universe);
+    if (!dateQuality.current_date_eligible) return { content: [{ type: "text" as const, text: JSON.stringify({ status: "DATE_UNAVAILABLE", decision_eligible: false, date_quality: dateQuality }) }] };
     const listed = aggregateMarket(universe.TWSE.rows);
     const otc = aggregateMarket(universe.TPEx.rows);
     const combined = aggregateMarket(universe.rows);
@@ -711,7 +718,7 @@ export function registerStableMarketTools(server: McpServer, env: Env) {
     if (universeResult.status === "rejected") errors.push(errorText(universeResult.reason));
     const universe = universeResult.status === "fulfilled" ? universeResult.value : null;
     if (universe && !universe.usable) errors.push(...universe.TWSE.errors, ...universe.TPEx.errors);
-    const breadth = universe?.usable ? aggregateMarket(universe.rows) : null;
+    const breadth = universe?.usable && stableUniverseDateQuality(universe).current_date_eligible ? aggregateMarket(universe.rows) : null;
     const fxRows = fxResult.status === "fulfilled" ? arr(fxResult.value.body) : [];
     const payload = {
       source: "CBC + TWSE official + MOPSFIN/TWSE MIS",
@@ -721,7 +728,9 @@ export function registerStableMarketTools(server: McpServer, env: Env) {
       usd_twd_latest: fxRows.at(-1) ?? null,
       market: breadth,
       market_regime: breadth ? regimeFromAggregate(breadth) : "unavailable",
-      full_market_usable: universe?.usable === true,
+      full_market_usable: universe?.usable === true && stableUniverseDateQuality(universe).current_date_eligible,
+      coverage_usable: universe?.usable === true,
+      date_quality: universe ? stableUniverseDateQuality(universe) : null,
       partial_errors: errors,
     };
     return { content: [{ type: "text" as const, text: JSON.stringify(payload, null, 2) }] };
