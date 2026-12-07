@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { readFamilyStockMarketContext } from "../src/v6/family-ohlc-read-bridge.ts";
+import { stockSessionFreshness } from "../src/v6/stock-session-freshness.ts";
 
 function liveContext(symbol = "2317") {
   return {
@@ -111,7 +112,9 @@ assert.equal(noBinding.error, "OHLC_READ_SERVICE_STOCK_LIVE_NOT_BOUND");
 
 // Production fallback: direct, read-only Fugle REST quote + trades. No Worker binding.
 const originalFetch = globalThis.fetch;
-const nowUs = Date.now() * 1_000;
+const originalNow = Date.now;
+const nowUs = Date.parse("2026-12-07T10:00:00+08:00") * 1_000;
+Date.now = () => nowUs / 1_000;
 globalThis.fetch = (async (input: RequestInfo | URL) => {
   const url = String(input);
   if (url.includes("/intraday/quote/2317")) {
@@ -159,7 +162,21 @@ try {
   assert.equal(direct.persistence, "none");
   assert.equal(direct.contract?.writes?.github, false);
   assert.equal(direct.contract?.writes?.orders, false);
+  assert.equal(direct.decision_eligible, true);
+  Date.now = () => Date.parse("2026-12-07T18:00:00+08:00");
+  const closed = await readFamilyStockMarketContext({
+    GITHUB_DATA_REPO: "keywayk09/tv-papertrader", FUGLE_API_KEY: "test-key",
+  } as any, {symbol:"2317", books:true});
+  assert.equal(closed.status,"DEGRADED");
+  assert.equal(closed.display_ready,true);
+  assert.equal(closed.last_price,243);
+  assert.equal(closed.decision_eligible,false);
+  assert.equal(closed.stream?.trade_fresh,false);
+  assert.equal(closed.stream?.book_fresh,false);
+  assert.equal(closed.order_flow?.state,"UNAVAILABLE");
+  assert.equal(closed.order_flow?.windows,null);
 } finally {
+  Date.now = originalNow;
   globalThis.fetch = originalFetch;
 }
 
@@ -200,3 +217,19 @@ assert.match(adapter, /readGitHubText/);
 assert.doesNotMatch(adapter, /updateGitHubJson|putImmutableGitHubJson|placeOrder|submitOrder/);
 
 console.log("shared-stock-live-context: PASS");
+
+{
+  const now = Date.parse("2026-12-07T10:00:00+08:00");
+  const base = {now_ms:now,quote_date:"2026-12-07",quote_time_ms:now-100,trade_time_ms:now-100,has_book:true,has_trades:true};
+  assert.equal(stockSessionFreshness(base).decision_eligible,true);
+  assert.equal(stockSessionFreshness({...base,quote_time_ms:now-31_000}).decision_eligible,false);
+  assert.equal(stockSessionFreshness({...base,trade_time_ms:now-181_000}).trade_fresh,false);
+  assert.equal(stockSessionFreshness({...base,quote_date:"2026-12-04"}).decision_eligible,false);
+  assert.equal(stockSessionFreshness({...base,trade_time_ms:now+1}).decision_eligible,false);
+  assert.equal(stockSessionFreshness({...base,quote_time_ms:null}).book_fresh,false);
+  const closed = Date.parse("2026-12-07T13:30:00+08:00");
+  assert.equal(stockSessionFreshness({...base,now_ms:closed,quote_time_ms:closed,trade_time_ms:closed}).decision_eligible,false);
+  const weekend = Date.parse("2026-12-06T10:00:00+08:00");
+  assert.equal(stockSessionFreshness({...base,now_ms:weekend,quote_date:"2026-12-06",quote_time_ms:weekend,trade_time_ms:weekend}).decision_eligible,false);
+}
+console.log("Stock freshness, after-hours snapshot and stale data gates: PASS");
