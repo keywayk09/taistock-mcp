@@ -308,3 +308,12 @@ console.log("P19 exact-date monotonic TPEx daily + historical no-trading evidenc
   } finally {fs.rmSync(dir,{recursive:true,force:true});}
 }
 console.log("TPEx watchdog partial exact-date publication and monotonic retention: PASS");
+
+{
+ const result=spawnSync("python3",["scripts/capture-tpex-company-master-relay.py","--self-test"],{cwd:root,encoding:"utf8"});
+ assert.equal(result.status,0,result.stderr);
+ assert.match(result.stdout,/writer fixture PASS/);
+ assert.match(dailyRelay,/python3 scripts\/capture-tpex-company-master-relay\.py \/tmp\/tpex-relay-build\/data\/market-data\/tpex-relay/);
+ assert.ok(dailyRelay.indexOf("Capture verified same-date company master envelope")<dailyRelay.indexOf("Publish relay cache branch"));
+ console.log("TPEx company master relay writer fixture and existing writer ordering: PASS");
+}

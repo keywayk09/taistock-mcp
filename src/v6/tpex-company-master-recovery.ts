@@ -52,19 +52,27 @@ export async function loadTpexCompanyMasterJson(expectedDate=taipeiSnapshotDate(
   if(!response.ok)throw Error("TPEX_MASTER_JSON_HTTP_"+response.status);
   return parseTpexCompanyMasterJson(await response.json(),expectedDate);
 }
-export async function loadTpexCompanyMasterWithFallback<T>(primary:()=>Promise<T[]>,fallback:()=>Promise<T[]>,minimum:number){
+export async function loadTpexCompanyMasterWithFallback<T>(primary:()=>Promise<T[]>,fallback:()=>Promise<T[]>,minimum:number,relay?:()=>Promise<T[]>){
   try{
     const rows=await primary();
     if(rows.length<minimum)throw Error("ordinary-stock universe only "+rows.length+"/"+minimum);
     return {rows,source:"MOPSFIN" as const,primary_error:null};
   }catch(error){
     const primary_error=error instanceof Error?error.message:String(error);
+    let relayError="";
+    if(relay){
+      try{
+        const rows=await relay();
+        if(rows.length<minimum)throw Error("relay ordinary-stock universe only "+rows.length+"/"+minimum);
+        return {rows,source:"TPEX_RELAY" as const,primary_error};
+      }catch(error){relayError="; official relay: "+(error instanceof Error?error.message:String(error));}
+    }
     try{
       const rows=await fallback();
       if(rows.length<minimum)throw Error("fallback ordinary-stock universe only "+rows.length+"/"+minimum);
       return {rows,source:"TPEX_OPENAPI" as const,primary_error};
     }catch(failure){
-      throw Error("MOPSFIN TPEx company master unavailable: "+primary_error+"; official fallback: "+(failure instanceof Error?failure.message:String(failure)));
+      throw Error("MOPSFIN TPEx company master unavailable: "+primary_error+relayError+"; official fallback: "+(failure instanceof Error?failure.message:String(failure)));
     }
   }
 }
@@ -84,4 +92,25 @@ export function createTpexSnapshotLoader<T>(load:()=>Promise<T>,usable:(value:T,
       return value;
     }finally{if(active?.promise===promise)active=null;}
   };
+}
+
+export const TPEX_MASTER_RELAY_ROOT="https://raw.githubusercontent.com/keywayk09/taistock-mcp/market-data-relay/data/market-data/tpex-relay";
+export async function parseTpexMasterRelay(body:unknown,date:string){
+  if(!body||typeof body!=="object"||Array.isArray(body))throw Error("TPEX_MASTER_RELAY_SCHEMA");
+  const b=body as Record<string,unknown>;
+  if(b.schema!=="TPEX_COMPANY_MASTER_RELAY_V1"||b.source_owner!=="TPEx"||b.source_date!==date||b.endpoint!==TPEX_COMPANY_MASTER_JSON)throw Error("TPEX_MASTER_RELAY_IDENTITY");
+  if(typeof b.payload!=="string"||typeof b.sha256!=="string"||!/^[0-9a-f]{64}$/.test(b.sha256))throw Error("TPEX_MASTER_RELAY_INTEGRITY");
+  const hash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(b.payload)))).map(x=>x.toString(16).padStart(2,"0")).join("");
+  if(hash!==b.sha256)throw Error("TPEX_MASTER_RELAY_SHA_MISMATCH");
+  const raw=JSON.parse(b.payload);
+  const rows=parseTpexCompanyMasterJson(raw,date);
+  if(!Array.isArray(raw)||raw.length!==rows.length||b.row_count!==rows.length||b.csv_count!==rows.length||b.intersection_count!==rows.length)throw Error("TPEX_MASTER_RELAY_COUNT_MISMATCH");
+  return rows;
+}
+export async function loadTpexCompanyMasterRelay(date=taipeiSnapshotDate(),fetcher:typeof fetch=fetch,timeoutMs=3_000){
+  const res=await fetcher(TPEX_MASTER_RELAY_ROOT+"/"+date+"/company-master-v1.json",{
+    redirect:"manual",signal:AbortSignal.timeout(timeoutMs),headers:{Accept:"application/json","User-Agent":"taistock-mcp-stable-market/1.0"},
+  });
+  if(!res.ok)throw Error("TPEX_MASTER_RELAY_HTTP_"+res.status);
+  return parseTpexMasterRelay(await res.json(),date);
 }

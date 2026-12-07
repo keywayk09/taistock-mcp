@@ -293,3 +293,22 @@ import {loadMisBatchesWithRecovery,MIS_FIRST_TIMEOUT_MS,MIS_RETRY_TIMEOUT_MS} fr
  assert.ok(down.results.every(r=>r.status==="rejected"));
 }
 console.log("MIS targeted failed-batch recovery, concurrency bound and broad outage fail-closed: PASS");
+
+import {parseTpexMasterRelay,loadTpexCompanyMasterRelay,TPEX_COMPANY_MASTER_JSON} from "../src/v6/tpex-company-master-recovery.ts";
+{
+ const day="2026-12-07";
+ const payload=JSON.stringify(Array.from({length:900},(_,i)=>({Date:"1151207",SecuritiesCompanyCode:String(1000+i),CompanyAbbreviation:"fixture",SecuritiesIndustryCode:"24"})));
+ const hash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(payload)))).map(x=>x.toString(16).padStart(2,"0")).join("");
+ const envelope={schema:"TPEX_COMPANY_MASTER_RELAY_V1",source_owner:"TPEx",source_date:day,endpoint:TPEX_COMPANY_MASTER_JSON,row_count:900,csv_count:900,intersection_count:900,sha256:hash,payload};
+ assert.equal((await parseTpexMasterRelay(envelope,day)).length,900);
+ await assert.rejects(parseTpexMasterRelay({...envelope,source_date:"2026-12-04"},day),/IDENTITY/);
+ await assert.rejects(parseTpexMasterRelay({...envelope,payload:payload+" "},day),/SHA_MISMATCH/);
+ await assert.rejects(parseTpexMasterRelay({...envelope,intersection_count:899},day),/COUNT_MISMATCH/);
+ const loader:typeof fetch=async input=>{assert.match(String(input),/2026-12-07\/company-master-v1\.json$/);return Response.json(envelope)};
+ assert.equal((await loadTpexCompanyMasterRelay(day,loader)).length,900);
+ let direct=0;
+ const recovered=await loadTpexCompanyMasterWithFallback(async()=>{throw Error("timeout")},async()=>{direct++;return []},881,()=>loadTpexCompanyMasterRelay(day,loader));
+ assert.equal(recovered.source,"TPEX_RELAY");assert.equal(direct,0);
+ await assert.rejects(loadTpexCompanyMasterWithFallback(async()=>{throw Error("timeout")},async()=>{throw Error("302")},881,async()=>{throw Error("bad hash")}),/timeout.*bad hash.*302/);
+}
+console.log("TPEx company master exact-date relay, integrity and fallback order: PASS");
