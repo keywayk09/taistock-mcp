@@ -23,7 +23,7 @@ export function parseTwseDatedMarket(body:unknown,date:string,minimum:number,met
     if(!Array.isArray(r)) continue;
     const get=(k:string)=>r[index.get(k)!];
     const symbol=clean(get("證券代號")),name=clean(get("證券名稱"));
-    if(!/^\d{4}$/.test(symbol)||!name||/(ETF|ETN|指數|債券|債|權證|正2|反1|槓桿|特別股)/i.test(name)) continue;
+    if(!/^[1-9]\d{3}$/.test(symbol)||!name||/(ETF|ETN|指數|債券|債|權證|正2|反1|槓桿|特別股)/i.test(name)) continue;
     const open=num(get("開盤價")),high=num(get("最高價")),low=num(get("最低價")),close=num(get("收盤價"));
     const volume=num(get("成交股數")),value=num(get("成交金額")),changeMagnitude=num(get("漲跌價差"));
     const sign=clean(get("漲跌(+/-)"));

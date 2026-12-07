@@ -113,7 +113,7 @@ function numberValue(value: unknown): number | null {
 }
 
 function isOrdinaryStock(symbol: string, name: string) {
-  if (!/^\d{4}$/.test(symbol.trim())) return false;
+  if (!/^[1-9]\d{3}$/.test(symbol.trim())) return false;
   return !/(ETF|ETN|指數|債券|債|權證|正2|反1|槓桿|特別股)/i.test(name);
 }
 

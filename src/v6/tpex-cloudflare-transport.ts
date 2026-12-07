@@ -1,4 +1,6 @@
 import { getMarketDataCaptureTradeDate } from "./market-data-capture-context.ts";
+import { SourceTransportBreaker, isSourceTransportFailure } from "./source-transport-breaker.ts";
+const officialTransportBreaker = new SourceTransportBreaker();
 
 const BROWSER_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
 const RELAY_ROOT = "https://raw.githubusercontent.com/keywayk09/taistock-mcp/market-data-relay/data/market-data/tpex-relay";
@@ -27,7 +29,7 @@ function browserHeaders() {
   };
 }
 
-async function fetchText(url: string, label: string, init: RequestInit = {}, fetcher: typeof fetch = fetch) {
+async function fetchTextRaw(url: string, label: string, init: RequestInit = {}, fetcher: typeof fetch = fetch) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 5_000);
   try {
@@ -41,6 +43,15 @@ async function fetchText(url: string, label: string, init: RequestInit = {}, fet
   } finally {
     clearTimeout(timer);
   }
+}
+
+async function fetchText(url: string, label: string, init: RequestInit = {}, fetcher: typeof fetch = fetch) {
+  // Only native official transport is circuit-protected. Injected test fetchers
+  // and date-addressed GitHub relay reads do not share the circuit state.
+  const endpoint = new URL(url);
+  if (fetcher !== fetch || endpoint.hostname !== "www.tpex.org.tw") return fetchTextRaw(url,label,init,fetcher);
+  const key = endpoint.hostname + endpoint.pathname;
+  return officialTransportBreaker.read(key, () => fetchTextRaw(url,label,init,fetcher), isSourceTransportFailure);
 }
 
 async function getTpexJsonAny(url: string, label: string, fetcher: typeof fetch = fetch) {
