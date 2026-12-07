@@ -98,3 +98,31 @@ assert.match(stable, /errors: \[errorText\(otcMetaResult\.reason\)\]/);
 assert.match(stable, /if \(inflightUniverse\) return inflightUniverse/);
 assert.match(stable, /const stablePromise = loadStableMarketUniverse\(\);\s*await stablePromise\.catch/);
 console.log("TPEx bounded retry and source error retention: PASS");
+
+
+import { loadScopedMarketRankings } from "../src/v6/stable-market-tools.ts";
+{
+  const calls: string[] = [];
+  const load = async (market: "TSE" | "OTC") => {
+    calls.push(market);
+    if (market === "OTC") throw new Error("TPEx unavailable");
+    const rows = Array.from({length:400},(_,i)=>({market:"TWSE" as const,symbol:String(1000+i),name:"Fixture",sector:"",open:10,high:10,low:10,close:10,previous_close:9,change:1,change_percent:1,trade_volume:100,trade_value:1000,last_updated:null,source:"fixture",trade_value_basis:"official" as const}));
+    return {market:"TWSE" as const,provider:"fixture",rows,raw_count:rows.length,normalized_count:rows.length,errors:[]};
+  };
+  const only = await loadScopedMarketRankings(["TSE"],"volume",3,load);
+  assert.deepEqual(calls,["TSE"],"do not fetch an unrequested market");
+  assert.equal(only.status,"READY");
+  assert.equal(only.full_market_usable,false);
+  assert.equal(only.results[0].data?.length,3);
+  calls.length=0;
+  const both = await loadScopedMarketRankings(["TSE","OTC"],"volume",3,load);
+  assert.equal(both.status,"PARTIAL");
+  assert.equal(both.full_market_usable,false);
+  assert.equal(both.results[0].status,"READY");
+  assert.equal(both.results[1].status,"UNAVAILABLE");
+  assert.equal(both.results[1].data,null);
+  const failed = await loadScopedMarketRankings(["OTC"],"volume",3,load);
+  assert.equal(failed.status,"UNAVAILABLE");
+  assert.equal(failed.results[0].data,null);
+}
+console.log("Requested market isolation and explicit partial ranking output: PASS");
