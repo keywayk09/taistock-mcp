@@ -2,7 +2,7 @@ import { inspectMarketSnapshotDate, taipeiSnapshotDate } from "./market-snapshot
 import { boundedOptionalRead } from "./bounded-optional-read.ts";
 type RequestedMarket = "TSE" | "OTC";
 type SourceMarket = "TWSE" | "TPEx";
-type Snapshot<Row> = { market: SourceMarket; provider: string; normalized_count: number; rows: Row[]; errors: string[] };
+type Snapshot<Row> = { market: SourceMarket; provider: string; normalized_count: number; rows: Row[]; errors: string[]; fallback_errors?: string[] };
 
 export async function resolveScopedMarketRankings<Row extends {last_updated: string | null}, Ranked>(
   markets: RequestedMarket[],
@@ -17,7 +17,7 @@ export async function resolveScopedMarketRankings<Row extends {last_updated: str
     const expectedMarket = market === "TSE" ? "TWSE" : "TPEx";
     const snapshot = await boundedOptionalRead(() => loader(market), timeoutMs, reason => ({
       market: expectedMarket, provider: "UNAVAILABLE", rows: [] as Row[], normalized_count: 0,
-      errors: [reason],
+      errors: [reason], fallback_errors: [] as string[],
     }));
     const coverageReady = snapshot.market === expectedMarket
       && snapshot.normalized_count >= minimum[expectedMarket]
@@ -31,6 +31,7 @@ export async function resolveScopedMarketRankings<Row extends {last_updated: str
       data: ready ? rank(snapshot.rows) : null,
       historical_data: historical ? rank(snapshot.rows) : null,
       ...dates, decision_eligible: ready,
+      fallback_errors: snapshot.fallback_errors ?? [],
       errors: ready ? [] : (snapshot.errors.length ? snapshot.errors : coverageReady ? [dates.date_status] : ["MARKET_COVERAGE_OR_IDENTITY_INVALID"]) };
   }));
   const readyCount = results.filter(result => result.status === "READY").length;
