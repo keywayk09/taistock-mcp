@@ -1,5 +1,5 @@
-import type { StableSnapshotRow } from "./stable-market-tools";
-import { normalizeSnapshotDate } from "./market-snapshot-date";
+import type { StableSnapshotRow } from "./stable-market-tools.ts";
+import { normalizeSnapshotDate } from "./market-snapshot-date.ts";
 
 export const TWSE_MI_INDEX_URL = "https://www.twse.com.tw/rwd/zh/afterTrading/MI_INDEX";
 type Meta = {symbol:string;name:string;sector:string};
