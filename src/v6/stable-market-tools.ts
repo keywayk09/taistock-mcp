@@ -13,7 +13,6 @@ import { probeGitHubDataRead } from "./github-user-data";
 import { loadTpexCompanyMasterWithRetry } from "./tpex-company-master-recovery";
 import { resolveScopedMarketRankings } from "./scoped-market-ranking";
 import { inspectMarketSnapshotDate, taipeiSnapshotDate } from "./market-snapshot-date";
-import { boundedOptionalRead } from "./bounded-optional-read";
 
 /**
  * Frozen full-market source contract.
@@ -729,7 +728,9 @@ export function registerStableMarketTools(server: McpServer, env: Env) {
       usd_twd_latest: fxRows.at(-1) ?? null,
       market: breadth,
       market_regime: breadth ? regimeFromAggregate(breadth) : "unavailable",
-      full_market_usable: universe?.usable === true,
+      full_market_usable: universe?.usable === true && stableUniverseDateQuality(universe).current_date_eligible,
+      coverage_usable: universe?.usable === true,
+      date_quality: universe ? stableUniverseDateQuality(universe) : null,
       partial_errors: errors,
     };
     return { content: [{ type: "text" as const, text: JSON.stringify(payload, null, 2) }] };
