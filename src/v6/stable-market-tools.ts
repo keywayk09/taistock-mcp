@@ -11,6 +11,7 @@ import {
 } from "./common";
 import { probeGitHubDataRead } from "./github-user-data";
 import { loadTpexCompanyMasterWithRetry } from "./tpex-company-master-recovery";
+import { resolveScopedMarketRankings } from "./scoped-market-ranking";
 
 /**
  * Frozen full-market source contract.
@@ -630,31 +631,13 @@ export async function loadScopedMarketRankings(
   topN: number,
   loader: (market: LegacyMarket) => Promise<MarketSnapshot> = loadScopedMarket,
 ) {
-  const requested = [...new Set(markets)];
-  const results = await Promise.all(requested.map(async market => {
-    const snapshot = await loader(market).catch(error => ({
-      market: market === "TSE" ? "TWSE" as const : "TPEx" as const,
-      provider: "UNAVAILABLE", rows: [], raw_count: 0, normalized_count: 0, errors: [errorText(error)],
-    }));
-    const expectedMarket = market === "TSE" ? "TWSE" : "TPEx";
-    const ready = snapshot.market === expectedMarket
-      && snapshot.normalized_count >= MIN_COVERAGE[expectedMarket]
-      && snapshot.errors.length === 0;
-    return { market, provider: snapshot.provider, count: snapshot.normalized_count,
-      status: ready ? "READY" : "UNAVAILABLE", data: ready ? rankingRows(snapshot.rows, ranking, topN) : null,
-      errors: ready ? [] : (snapshot.errors.length ? snapshot.errors : ["MARKET_COVERAGE_OR_IDENTITY_INVALID"]) };
-  }));
-  const readyCount = results.filter(result => result.status === "READY").length;
+  const result = await resolveScopedMarketRankings(markets, MIN_COVERAGE, loader, rows => rankingRows(rows, ranking, topN));
   return {
     source: "TWSE official + MOPSFIN/TWSE MIS",
     version: STABLE_MARKET_TOOLS_VERSION,
     source_contract: STABLE_MARKET_SOURCE_CONTRACT,
     ranking, retrieved_at: new Date().toISOString(),
-    status: readyCount === results.length && readyCount > 0 ? "READY" : readyCount > 0 ? "PARTIAL" : "UNAVAILABLE",
-    requested_markets: requested,
-    full_market_usable: requested.length === 2 && readyCount === 2,
-    results,
-    partial_errors: results.flatMap(result => result.errors.map(error => result.market + ":" + error)),
+    ...result,
   };
 }
 
