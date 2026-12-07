@@ -401,6 +401,11 @@ jobs:
           }, ensure_ascii=False))
           PY
 
+      - name: Capture verified same-date company master envelope
+        shell: bash
+        run: |
+          python3 scripts/capture-tpex-company-master-relay.py /tmp/tpex-relay-build/data/market-data/tpex-relay
+
       - name: Publish relay cache branch
         shell: bash
         run: |

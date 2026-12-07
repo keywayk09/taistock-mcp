@@ -10,7 +10,7 @@ import {
   type Obj,
 } from "./common";
 import { probeGitHubDataRead } from "./github-user-data";
-import { loadTpexCompanyMasterWithFallback, loadTpexCompanyMasterJson, createTpexSnapshotLoader, TPEX_FALLBACK_MINIMUM } from "./tpex-company-master-recovery";
+import { loadTpexCompanyMasterWithFallback, loadTpexCompanyMasterJson, loadTpexCompanyMasterRelay, createTpexSnapshotLoader, TPEX_FALLBACK_MINIMUM } from "./tpex-company-master-recovery";
 import { resolveScopedMarketRankings } from "./scoped-market-ranking";
 import { inspectMarketSnapshotDate, taipeiSnapshotDate } from "./market-snapshot-date";
 import { loadTwseDatedMarket } from "./twse-dated-market-fallback";
@@ -404,15 +404,17 @@ async function loadTpexMopsMis(universe: CompanyMeta[]): Promise<MarketSnapshot>
 
 async function loadTpexSnapshot():Promise<MarketSnapshot>{
   try{
+    const expectedDate=taipeiSnapshotDate();
     const master=await loadTpexCompanyMasterWithFallback(
       ()=>loadCompanyMaster(MOPSFIN_TPEX_COMPANIES_CSV,"TPEx",4_000),
-      ()=>loadTpexCompanyMasterJson(taipeiSnapshotDate()),
+      ()=>loadTpexCompanyMasterJson(expectedDate,fetch,3_000),
       TPEX_FALLBACK_MINIMUM,
+      ()=>loadTpexCompanyMasterRelay(expectedDate),
     );
     const snapshot=await loadTpexMopsMis(master.rows);
-    if(master.source==="TPEX_OPENAPI"){
-      snapshot.provider=snapshot.rows.length?"TPEX_OPENAPI_COMPANY_MASTER_MIS_OTC":"UNAVAILABLE";
-      snapshot.rows=snapshot.rows.map(row=>({...row,source:"TPEx official OpenAPI company master + TWSE MIS OTC quotes"}));
+    if(master.source!=="MOPSFIN"){
+      snapshot.provider=snapshot.rows.length?master.source+"_COMPANY_MASTER_MIS_OTC":"UNAVAILABLE";
+      snapshot.rows=snapshot.rows.map(row=>({...row,source:master.source+" official company master + TWSE MIS OTC quotes"}));
       snapshot.fallback_errors=[...(snapshot.fallback_errors??[]), "MOPSFIN_PRIMARY:"+master.primary_error];
     }
     return snapshot;
