@@ -1,0 +1,28 @@
+{
+  "canonical_storage": "keywayk09/tv-papertrader main/data",
+  "capture_errors": {
+    "margin": "RuntimeError: TPEX_MARGIN_WATCHDOG_exact_date_empty",
+    "sbl_balance": "RuntimeError: TPEX_SBL_WATCHDOG_exact_date_empty",
+    "sbl_volume": "RuntimeError: TPEX_SBL_WATCHDOG_exact_date_empty"
+  },
+  "captured_at_utc": "2026-12-07T11:35:01.137998Z",
+  "datasets": {
+    "institutional": {
+      "endpoint": "https://www.tpex.org.tw/www/zh-tw/insti/dailyTrade?type=Daily&sect=EW&date=115%2F12%2F07&id=&response=json",
+      "file": "institutional.json",
+      "row_count": 872,
+      "sha256": "52cc44228d390d72429ec02cf5bfa91e85ff6a465743085f4870a5b57efb2c13",
+      "source_date": "2026-12-07"
+    }
+  },
+  "missing_datasets": [
+    "margin",
+    "sbl_balance",
+    "sbl_volume"
+  ],
+  "schema": "TPEX_OFFICIAL_RELAY_V2",
+  "source_owner": "TPEx",
+  "status": "PARTIAL",
+  "trade_date": "2026-12-07",
+  "transport": "GitHub hosted runner exact-date watchdog"
+}
