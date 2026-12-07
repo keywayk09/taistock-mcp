@@ -3,6 +3,7 @@ import { z } from "zod";
 import { getTwBrokerProviderBundleOnDemand } from "./broker-provider-bundle-router.ts";
 import { getTwMarketChipSummaryPublished } from "./market-data-published-gateway.ts";
 import { getTwChipOnDemandSnapshot } from "./tw-chip-on-demand.ts";
+import { boundedOptionalRead } from "./bounded-optional-read.ts";
 import { runFamilyCreditSblQueryFastPath } from "./tw-credit-sbl-query-fast-path.ts";
 
 export const LEGACY_OWNER_CHIP_OVERRIDE_TOOL_NAMES = Object.freeze([
@@ -57,14 +58,15 @@ async function currentAndHistory(env: Env, input: {
   symbol: string;
   as_of: string;
   calendar_days: number;
+  only_layer: "institutional" | "margin_short";
 }) {
   const [current, history] = await Promise.all([
-    getTwChipOnDemandSnapshot({ symbol: input.symbol, as_of: input.as_of }),
-    getTwMarketChipSummaryPublished(env, {
+    getTwChipOnDemandSnapshot({ symbol: input.symbol, as_of: input.as_of, only_layer: input.only_layer }),
+    boundedOptionalRead(() => getTwMarketChipSummaryPublished(env, {
       symbol: input.symbol,
       as_of: input.as_of,
       calendar_days: input.calendar_days,
-    }),
+    }), 8_000, reason => ({ ok: false, status: "UNAVAILABLE", data_as_of: null, layers: {}, reason })),
   ]);
   return { current, history: history as Record<string, any> };
 }
@@ -193,7 +195,7 @@ export function registerLegacyOwnerChipTools(server: McpServer, env: Env) {
   }, async ({ symbol, start_date, end_date, limit_days }) => {
     const asOf = end_date ?? taipeiToday();
     const window = calendarDays(start_date, asOf, Math.max(60, limit_days * 3));
-    const { current, history } = await currentAndHistory(env, { symbol, as_of: asOf, calendar_days: window });
+    const { current, history } = await currentAndHistory(env, { symbol, as_of: asOf, calendar_days: window, only_layer: "institutional" });
     const currentLayer = current.layers.institutional;
     const historyLayer = history.layers?.institutional ?? null;
     return out({
@@ -227,7 +229,7 @@ export function registerLegacyOwnerChipTools(server: McpServer, env: Env) {
   }, async ({ symbol, start_date, end_date, limit }) => {
     const asOf = end_date ?? taipeiToday();
     const window = calendarDays(start_date, asOf, Math.max(60, Math.min(180, limit * 3)));
-    const { current, history } = await currentAndHistory(env, { symbol, as_of: asOf, calendar_days: window });
+    const { current, history } = await currentAndHistory(env, { symbol, as_of: asOf, calendar_days: window, only_layer: "margin_short" });
     const currentLayer = current.layers.margin_short;
     const historyLayer = history.layers?.margin ?? null;
     return out({

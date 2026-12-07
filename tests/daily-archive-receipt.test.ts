@@ -34,3 +34,43 @@ assert.equal((await run()).verified,false);
 entry.active_in_current_universe=true;receipt.trade_date="2026-11-19";save();
 assert.equal((await run()).verified,false);
 console.log("daily-archive-receipt: PASS");
+
+
+{
+  // The archived-date inventory is independent of the precommitted blind sample.
+  // 0050 ends in 0; only the matching shard is needed for this symbol-day.
+  entry.active_in_current_universe = true; entry.status = "VERIFIED"; receipt.trade_date = date;
+  memory.delete(key);
+  const archiveKey = "data/OHLC/tw/verification/archive/v1/2026/11/20/manifest-0.json";
+  const archive = {...manifest, archive_scope:"ALL_STORED_DATE_SYMBOLS_V1", archive_shard:0,
+    universe:{path:"ARCHIVE_DATE_INVENTORY_V1", universe_sha:"b".repeat(64), selected_count:508},
+    policy:{selection_bias_policy:"all_archived_date_symbols_retained"}};
+  const saveArchive = () => memory.set(archiveKey,{sha:"archive-shard",text:JSON.stringify(archive)});
+  saveArchive();
+  const result = await run();
+  assert.equal(result.verified,true);
+  if (result.verified) {
+    assert.equal(result.manifest_path,archiveKey);
+    assert.equal(result.verification_scope,"ALL_STORED_DATE_SYMBOLS_V1");
+    assert.equal(result.blind_universe_membership_proven,false);
+  }
+  // A blind manifest with no membership can still support ordinary archive OHLC.
+  memory.set(key,{sha:"blind",text:JSON.stringify({...manifest,symbols:{}})});
+  assert.equal((await run()).verified,true);
+  // A blocked or invalid primary receipt must not be silently bypassed.
+  entry.status = "BLOCKED"; save();
+  assert.equal((await run()).verified,false);
+  memory.set(key,{sha:"bad",text:JSON.stringify({...manifest,trade_date:"2026-11-19"})});
+  assert.equal((await run()).verified,false);
+  memory.delete(key); entry.status="VERIFIED";
+  archive.archive_shard=1; saveArchive();
+  assert.equal((await run()).verified,false);
+  archive.archive_shard=0; saveArchive();
+  memory.set(minute,{sha:"changed",text:csv.replace(",11,",",12,")});
+  assert.equal((await run()).verified,false);
+  memory.set(minute,{sha:"min",text:csv});
+  assert.equal((await run()).verified,true);
+  memory.delete(archiveKey);
+  assert.equal((await run()).verified,false);
+}
+console.log("Archive receipt routing, scope isolation and fingerprint validation: PASS");

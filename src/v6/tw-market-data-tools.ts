@@ -3,6 +3,7 @@ import { z } from "zod";
 import { getTwMarketCrossSection } from "./market-data-cross-section";
 import { getTwMarketDataDayStatus } from "./market-data-day-status";
 import { getTwChipOnDemandSnapshot, TW_CHIP_ON_DEMAND_VERSION } from "./tw-chip-on-demand.ts";
+import { boundedOptionalRead } from "./bounded-optional-read.ts";
 import { getTwMarketChipSummaryOnDemand } from "./tw-market-chip-on-demand-facade.ts";
 import {
   TW_MARKET_DATA_VERSION,
@@ -54,8 +55,8 @@ async function currentWithLegacyHistory(
   historyReader: (env: Env, input: QueryInput) => Promise<any>,
 ) {
   const [current, history] = await Promise.all([
-    getTwChipOnDemandSnapshot({ symbol: input.symbol, as_of: input.as_of }),
-    historyReader(env, input),
+    getTwChipOnDemandSnapshot({ symbol: input.symbol, as_of: input.as_of, only_layer: layer }),
+    boundedOptionalRead(() => historyReader(env, input), 8_000, reason => ({ ok: false, status: "UNAVAILABLE", as_of: null, rows: [], reason })),
   ]);
   const currentLayer = current.layers[layer];
   const currentUsable = currentLayer.status === "READY" || currentLayer.status === "READY_EMPTY";
@@ -66,7 +67,8 @@ async function currentWithLegacyHistory(
     storage: "ON_DEMAND_CURRENT+LEGACY_ARCHIVE_READ_ONLY",
     read_strategy: "OFFICIAL_EXACT_DATE_ON_DEMAND_FIRST; LEGACY_HISTORY_CONTEXT_ONLY",
     requested_as_of: current.requested_as_of,
-    status: currentUsable ? currentLayer.status : currentLayer.status === "PENDING" ? "PENDING" : (history?.status ?? "UNAVAILABLE"),
+    status: currentLayer.status,
+    history_available: history?.ok === true,
     preferred_current_evidence: "on_demand_current",
     on_demand_current: currentLayer,
     on_demand_source_health: current.source_health,

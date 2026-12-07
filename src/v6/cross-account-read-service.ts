@@ -1,4 +1,5 @@
 import { readGitHubText } from "./github-data-store.ts";
+import { stockSessionFreshness } from "./stock-session-freshness.ts";
 
 /**
  * Cross-account-safe read adapter.
@@ -25,6 +26,7 @@ function rec(value: unknown): AnyRecord {
 }
 
 function finite(value: unknown): number | null {
+  if (value == null || (typeof value === "string" && !value.trim())) return null;
   const n = Number(value);
   return Number.isFinite(n) ? n : null;
 }
@@ -254,8 +256,8 @@ function normalizedTrades(raw: unknown) {
   const classified = ascending.map((row) => {
     let aggressor = "UNKNOWN";
     let classificationMethod = "unknown";
-    if (row.ask !== null && Number(row.price) >= row.ask) { aggressor = "BUY"; classificationMethod = "quote"; }
-    else if (row.bid !== null && Number(row.price) <= row.bid) { aggressor = "SELL"; classificationMethod = "quote"; }
+    if (row.ask !== null && row.ask > 0 && Number(row.price) >= row.ask) { aggressor = "BUY"; classificationMethod = "quote"; }
+    else if (row.bid !== null && row.bid > 0 && Number(row.price) <= row.bid) { aggressor = "SELL"; classificationMethod = "quote"; }
     else if (previousPrice !== null && Number(row.price) > previousPrice) { aggressor = "BUY"; classificationMethod = "tick"; }
     else if (previousPrice !== null && Number(row.price) < previousPrice) { aggressor = "SELL"; classificationMethod = "tick"; }
     else if (previousAggressor !== "UNKNOWN") { aggressor = previousAggressor; classificationMethod = "continuity"; }
@@ -325,7 +327,11 @@ async function readStockMarketContextDirect(env: Env, args: AnyRecord) {
   const buyRatio = window60.buy_ratio;
   const state = buyRatio !== null && buyRatio >= 0.58 ? "BUY_CONTROL" : buyRatio !== null && buyRatio <= 0.42 ? "SELL_CONTROL" : "MIXED";
   const displayReady = lastPrice !== null && bids.length > 0 && asks.length > 0;
-  const liveStatus = displayReady && tape.rows.length > 0 ? "READY" : displayReady ? "DEGRADED" : "LIVE_UNAVAILABLE";
+  const quoteTime = microToMs(quote.lastUpdated ?? quote.closeTime ?? rec(quote.total).time);
+  const freshness = stockSessionFreshness({ now_ms: Date.now(), quote_date: typeof quote.date === "string" ? quote.date : null,
+    quote_time_ms: quoteTime, trade_time_ms: tape.latest_time,
+    has_book: bids.length > 0 && asks.length > 0, has_trades: tape.rows.length > 0 });
+  const liveStatus = displayReady && freshness.decision_eligible ? "READY" : displayReady ? "DEGRADED" : "LIVE_UNAVAILABLE";
 
   return {
     ok: displayReady,
@@ -336,24 +342,28 @@ async function readStockMarketContextDirect(env: Env, args: AnyRecord) {
       ok: displayReady,
       symbol,
       live_status: liveStatus,
-      decision_eligible: displayReady && tape.rows.length > 0,
+      decision_eligible: displayReady && freshness.decision_eligible,
       rpc_display_ready: displayReady,
       rpc_wait_ms: 0,
       connection: { alive: true, authenticated: true, transport: "FUGLE_REST_READ_ONLY", last_error: "" },
-      stream: { trade_fresh: tape.rows.length > 0, book_fresh: bids.length > 0 && asks.length > 0, market_quiet: tape.rows.length === 0, profile: "REST_QUOTE_PLUS_TRADES" },
+      stream: { ...freshness, profile: "REST_QUOTE_PLUS_TRADES" },
       snapshot: {
         symbol,
         last_price: lastPrice,
         best_bid: bestBid,
         best_ask: bestAsk,
-        state,
+        state: freshness.decision_eligible ? state : "UNAVAILABLE",
         feed: {
           quality: tape.rows.length > 0 ? "FULL_REST" : "QUOTE_ONLY",
           transport: "FUGLE_REST_READ_ONLY",
           quote_date: typeof quote.date === "string" ? quote.date : null,
           session_high_price: typeof quote.highPrice === "number" && Number.isFinite(quote.highPrice) && quote.highPrice > 0 ? quote.highPrice : null,
           session_high_time_ms: typeof quote.highTime === "number" && Number.isFinite(quote.highTime) && quote.highTime > 0 ? microToMs(quote.highTime) : null,
-          quote_time_ms: microToMs(quote.lastUpdated ?? quote.closeTime ?? rec(quote.total).time),
+          quote_time_ms: quoteTime,
+          snapshot_status: freshness.snapshot_status,
+          session_state: freshness.session_state,
+          trade_age_ms: freshness.trade_age_ms,
+          book_age_ms: freshness.book_age_ms,
           trade_time_ms: tape.latest_time,
         },
         book: { bids, asks, bid_depth: bidDepth, ask_depth: askDepth, imbalance },
@@ -368,7 +378,8 @@ async function readStockMarketContextDirect(env: Env, args: AnyRecord) {
           classification: "quote_then_tick_rule",
           persisted: false,
         },
-        windows: { "30s": window30, "60s": window60, "180s": window180 },
+        windows: freshness.decision_eligible ? { "30s": window30, "60s": window60, "180s": window180 } : null,
+        historical_snapshot_windows: freshness.decision_eligible ? null : { "30s": window30, "60s": window60, "180s": window180 },
         context_30m: null,
         cumulative: {
           trade_volume: finite(rec(quote.total).tradeVolume),

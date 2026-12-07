@@ -10,6 +10,8 @@ import {
   type Obj,
 } from "./common";
 import { probeGitHubDataRead } from "./github-user-data";
+import { loadTpexCompanyMasterWithRetry } from "./tpex-company-master-recovery";
+import { resolveScopedMarketRankings } from "./scoped-market-ranking";
 
 /**
  * Frozen full-market source contract.
@@ -387,7 +389,7 @@ async function buildStableMarketUniverse(): Promise<StableMarketUniverse> {
   const optionalMetadataErrors: string[] = [];
   const [listedMetaResult, otcMetaResult] = await Promise.allSettled([
     loadCompanyMaster(MOPSFIN_TWSE_COMPANIES_CSV, "TWSE"),
-    loadCompanyMaster(MOPSFIN_TPEX_COMPANIES_CSV, "TPEx"),
+    loadTpexCompanyMasterWithRetry(() => loadCompanyMaster(MOPSFIN_TPEX_COMPANIES_CSV, "TPEx"), MIN_COVERAGE.TPEx),
   ]);
   const listedMeta = listedMetaResult.status === "fulfilled" ? listedMetaResult.value : [];
   if (listedMetaResult.status === "rejected") optionalMetadataErrors.push(`TWSE company metadata:${errorText(listedMetaResult.reason)}`);
@@ -396,7 +398,9 @@ async function buildStableMarketUniverse(): Promise<StableMarketUniverse> {
 
   const [twse, tpex] = await Promise.all([
     loadTwseOfficial(new Map(listedMeta.map((item) => [item.symbol, item]))),
-    loadTpexMopsMis(otcMeta),
+    otcMetaResult.status === "rejected"
+      ? Promise.resolve<MarketSnapshot>({ market: "TPEx", provider: "UNAVAILABLE", rows: [], raw_count: 0, normalized_count: 0, errors: [errorText(otcMetaResult.reason)] })
+      : loadTpexMopsMis(otcMeta),
   ]);
   return {
     version: STABLE_MARKET_TOOLS_VERSION,
@@ -416,7 +420,7 @@ async function buildStableMarketUniverse(): Promise<StableMarketUniverse> {
 export async function loadStableMarketUniverse(force = false) {
   const now = Date.now();
   if (!force && cachedUniverse && now - cachedUniverse.at < CACHE_TTL_MS) return cachedUniverse.value;
-  if (!force && inflightUniverse) return inflightUniverse;
+  if (inflightUniverse) return inflightUniverse;
   inflightUniverse = buildStableMarketUniverse();
   try {
     const value = await inflightUniverse;
@@ -526,7 +530,10 @@ function rankingRows(rows: StableSnapshotRow[], ranking: "gainers" | "losers" | 
 }
 
 async function healthData(env: Env, testSymbol: string) {
-  const stablePromise = loadStableMarketUniverse(true);
+  // Finish the shared market scan before launching ancillary probes so they
+  // cannot compete with the five MIS batches for Worker connection slots.
+  const stablePromise = loadStableMarketUniverse();
+  await stablePromise.catch(() => undefined);
   const requiredChecks = [
     { source: "GitHub", run: async () => probeGitHubDataRead(env) },
     { source: "Fugle", run: async () => {
@@ -604,6 +611,36 @@ async function healthData(env: Env, testSymbol: string) {
   };
 }
 
+// Display-only ranking requests do not require the unrequested market.
+async function loadScopedMarket(market: LegacyMarket): Promise<MarketSnapshot> {
+  if (market === "TSE") {
+    const metadata = await loadCompanyMaster(MOPSFIN_TWSE_COMPANIES_CSV, "TWSE").catch(() => [] as CompanyMeta[]);
+    return loadTwseOfficial(new Map(metadata.map(item => [item.symbol, item])));
+  }
+  try {
+    const metadata = await loadTpexCompanyMasterWithRetry(() => loadCompanyMaster(MOPSFIN_TPEX_COMPANIES_CSV, "TPEx"), MIN_COVERAGE.TPEx);
+    return loadTpexMopsMis(metadata);
+  } catch (error) {
+    return { market: "TPEx", provider: "UNAVAILABLE", rows: [], raw_count: 0, normalized_count: 0, errors: [errorText(error)] };
+  }
+}
+
+export async function loadScopedMarketRankings(
+  markets: LegacyMarket[],
+  ranking: "gainers" | "losers" | "volume" | "value",
+  topN: number,
+  loader: (market: LegacyMarket) => Promise<MarketSnapshot> = loadScopedMarket,
+) {
+  const result = await resolveScopedMarketRankings(markets, MIN_COVERAGE, loader, rows => rankingRows(rows, ranking, topN));
+  return {
+    source: "TWSE official + MOPSFIN/TWSE MIS",
+    version: STABLE_MARKET_TOOLS_VERSION,
+    source_contract: STABLE_MARKET_SOURCE_CONTRACT,
+    ranking, retrieved_at: new Date().toISOString(),
+    ...result,
+  };
+}
+
 export function registerStableMarketTools(server: McpServer, env: Env) {
   server.registerTool("get_market_rankings", {
     description: "穩定版全市場排行：上市走 TWSE 官方，櫃買走 MOPSFIN 公司母表 + TWSE MIS；不依賴 Fugle 排行權限或 FinMind token。",
@@ -613,24 +650,8 @@ export function registerStableMarketTools(server: McpServer, env: Env) {
       top_n: z.number().int().min(1).max(100).optional().default(20),
     },
   }, async ({ markets, ranking, top_n }) => {
-    const universe = await loadStableMarketUniverse();
-    if (!universe.usable) throw new Error(`全市場資料未達完整門檻：TWSE=${universe.TWSE.normalized_count}, TPEx=${universe.TPEx.normalized_count}; ${[...universe.TWSE.errors, ...universe.TPEx.errors].join("; ")}`);
-    return {
-      content: [{ type: "text" as const, text: JSON.stringify({
-        source: "TWSE official + MOPSFIN/TWSE MIS",
-        version: STABLE_MARKET_TOOLS_VERSION,
-        source_contract: STABLE_MARKET_SOURCE_CONTRACT,
-        ranking,
-        retrieved_at: universe.retrieved_at,
-        results: markets.map((market) => ({
-          market,
-          provider: market === "TSE" ? universe.TWSE.provider : universe.TPEx.provider,
-          count: marketRows(universe, market).length,
-          data: rankingRows(marketRows(universe, market), ranking, top_n),
-        })),
-        partial_errors: [...universe.TWSE.errors, ...universe.TPEx.errors, ...universe.optional_metadata_errors],
-      }, null, 2) }],
-    };
+    const payload = await loadScopedMarketRankings(markets, ranking, top_n);
+    return { content: [{ type: "text" as const, text: JSON.stringify(payload, null, 2) }] };
   });
 
   server.registerTool("get_market_regime", {

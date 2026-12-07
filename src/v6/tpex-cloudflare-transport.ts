@@ -27,21 +27,27 @@ function browserHeaders() {
   };
 }
 
-async function fetchText(url: string, label: string, init: RequestInit = {}) {
-  const response = await fetch(url, init);
-  const text = await response.text();
-  if (response.status >= 300 && response.status < 400) {
-    throw new Error(`${label}_redirect_${response.status}:${response.headers.get("location") ?? "unknown"}`);
+async function fetchText(url: string, label: string, init: RequestInit = {}, fetcher: typeof fetch = fetch) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5_000);
+  try {
+    const response = await fetcher(url, { redirect: "manual", ...init, signal: controller.signal });
+    const text = await response.text();
+    if (response.status >= 300 && response.status < 400) {
+      throw new Error(`${label}_redirect_${response.status}:${response.headers.get("location") ?? "unknown"}`);
+    }
+    if (!response.ok) throw new Error(`${label}_http_${response.status}:${text.slice(0, 200)}`);
+    return text;
+  } finally {
+    clearTimeout(timer);
   }
-  if (!response.ok) throw new Error(`${label}_http_${response.status}:${text.slice(0, 200)}`);
-  return text;
 }
 
-async function getTpexJsonAny(url: string, label: string) {
+async function getTpexJsonAny(url: string, label: string, fetcher: typeof fetch = fetch) {
   const text = await fetchText(url, label, {
     redirect: "manual",
     headers: browserHeaders(),
-  });
+  }, fetcher);
   try {
     return JSON.parse(text);
   } catch {
@@ -110,11 +116,11 @@ function requireEveryRowRequestedDate(body: unknown, tradeDate: string, label: s
   }
 }
 
-async function relayTradeDate(requestedTradeDate?: string) {
+async function relayTradeDate(requestedTradeDate?: string, fetcher: typeof fetch = fetch) {
   if (requestedTradeDate) return requestedTradeDate;
   const latestText = await fetchText(`${RELAY_ROOT}/latest.json`, "TPEX_RELAY_LATEST", {
     headers: { Accept: "application/json", "User-Agent": BROWSER_USER_AGENT },
-  });
+  }, fetcher);
   let latest: any;
   try {
     latest = JSON.parse(latestText);
@@ -127,12 +133,12 @@ async function relayTradeDate(requestedTradeDate?: string) {
   return String(latest.trade_date);
 }
 
-async function getRelayDataset(dataset: RelayDataset, requestedTradeDate?: string) {
-  const tradeDate = await relayTradeDate(requestedTradeDate);
+async function getRelayDataset(dataset: RelayDataset, requestedTradeDate?: string, fetcher: typeof fetch = fetch) {
+  const tradeDate = await relayTradeDate(requestedTradeDate, fetcher);
   const base = `${RELAY_ROOT}/${tradeDate}`;
   const manifestText = await fetchText(`${base}/manifest.json`, "TPEX_RELAY_MANIFEST", {
     headers: { Accept: "application/json", "User-Agent": BROWSER_USER_AGENT },
-  });
+  }, fetcher);
   let manifest: RelayManifest;
   try {
     manifest = JSON.parse(manifestText) as RelayManifest;
@@ -151,7 +157,7 @@ async function getRelayDataset(dataset: RelayDataset, requestedTradeDate?: strin
 
   const payloadTextRaw = await fetchText(`${base}/${meta.file}`, `TPEX_RELAY_${dataset}`, {
     headers: { Accept: "application/json", "User-Agent": BROWSER_USER_AGENT },
-  });
+  }, fetcher);
   const payloadText = payloadTextRaw.replace(/\s+$/, "");
   const actualSha = await sha256Text(payloadText);
   if (actualSha !== meta.sha256) throw new Error(`TPEX_RELAY_sha_mismatch:${dataset}`);
@@ -335,14 +341,15 @@ async function getExactRelayOrOfficialWeb(
   dataset: "institutional" | "margin",
   tradeDate: string,
   directError: unknown,
+  fetcher: typeof fetch = fetch,
 ) {
   try {
-    return await getRelayDataset(dataset, tradeDate);
+    return await getRelayDataset(dataset, tradeDate, fetcher);
   } catch (relayError) {
     const modernLabel = dataset === "institutional" ? "TPEX_3INSTI_MODERN_EXACT_DATE" : "TPEX_MARGIN_MODERN_EXACT_DATE";
     try {
       // The modern date-addressable endpoint proves its date at root/table level.
-      const body = await getTpexJsonAny(officialModernUrl(dataset, tradeDate), modernLabel);
+      const body = await getTpexJsonAny(officialModernUrl(dataset, tradeDate), modernLabel, fetcher);
       const rows = modernExactDateRows(body, tradeDate, modernLabel);
       const normalized = normalizedOfficialModernRows(dataset, rows, tradeDate);
       if (!normalized.length) throw new Error(modernLabel + "_exact_date_empty");
@@ -360,7 +367,7 @@ async function getExactRelayOrOfficialWeb(
         ? "https://www.tpex.org.tw/web/stock/3insti/daily_trade/3itrade_hedge_result.php?l=zh-tw&o=json&se=EW&t=D&d=" + date + "&s=0,asc"
         : "https://www.tpex.org.tw/web/stock/margin_trading/margin_balance/margin_bal_result.php?l=zh-tw&o=json&d=" + date + "&s=0,asc";
       try {
-        const legacyBody = await getTpexJsonAny(legacyUrl, "TPEX_" + dataset + "_LEGACY_JSON");
+        const legacyBody = await getTpexJsonAny(legacyUrl, "TPEX_" + dataset + "_LEGACY_JSON", fetcher);
         const verifiedDate = firstPayloadDate(legacyBody);
         if (verifiedDate !== tradeDate) throw new Error("legacy_exact_date_unverifiable:" + (verifiedDate ?? "missing"));
         const rows = legacyRows(legacyBody, "TPEX_" + dataset + "_LEGACY_JSON");
@@ -375,26 +382,26 @@ async function getExactRelayOrOfficialWeb(
   }
 }
 
-export async function getTpexInstitutionalPayload(tradeDate: string) {
+export async function getTpexInstitutionalPayload(tradeDate: string, fetcher: typeof fetch = fetch) {
   const directUrl = "https://www.tpex.org.tw/openapi/v1/tpex_3insti_daily_trading";
   try {
-    const body = await getTpexJsonAny(directUrl, "TPEX_3INSTI_OPENAPI");
+    const body = await getTpexJsonAny(directUrl, "TPEX_3INSTI_OPENAPI", fetcher);
     if (!Array.isArray(body) || !body.length) throw new Error("TPEX_3INSTI_OPENAPI_empty");
     requireEveryRowRequestedDate(body, tradeDate, "TPEX_3INSTI_OPENAPI");
     return body;
   } catch (directError) {
-    return getExactRelayOrOfficialWeb("institutional", tradeDate, directError);
+    return getExactRelayOrOfficialWeb("institutional", tradeDate, directError, fetcher);
   }
 }
 
-export async function getTpexMarginPayload(tradeDate: string) {
+export async function getTpexMarginPayload(tradeDate: string, fetcher: typeof fetch = fetch) {
   const directUrl = "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_margin_balance";
   try {
-    const body = await getTpexJsonAny(directUrl, "TPEX_MARGIN_OPENAPI");
+    const body = await getTpexJsonAny(directUrl, "TPEX_MARGIN_OPENAPI", fetcher);
     if (!Array.isArray(body) || !body.length) throw new Error("TPEX_MARGIN_OPENAPI_empty");
     requireEveryRowRequestedDate(body, tradeDate, "TPEX_MARGIN_OPENAPI");
     return body;
   } catch (directError) {
-    return getExactRelayOrOfficialWeb("margin", tradeDate, directError);
+    return getExactRelayOrOfficialWeb("margin", tradeDate, directError, fetcher);
   }
 }
