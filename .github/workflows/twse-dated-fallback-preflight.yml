@@ -1,0 +1,31 @@
+name: TWSE dated fallback read-only preflight
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/twse-dated-fallback-preflight.yml'
+permissions:
+  contents: read
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check current official dated table with candidate parser
+        run: |
+          node --experimental-strip-types --input-type=module <<'JS'
+          import {loadTwseDatedMarket} from './src/v6/twse-dated-market-fallback.ts';
+          const date=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Taipei',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+          const res=await fetch('https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL',{signal:AbortSignal.timeout(5000)});
+          if(!res.ok)throw Error('PRIMARY_HTTP_'+res.status);
+          const body=await res.json();
+          if(!Array.isArray(body))throw Error('PRIMARY_SCHEMA');
+          const count=body.filter(r=>/^\d{4}$/.test(String(r.Code??''))&&Number(String(r.ClosingPrice??'').replaceAll(',',''))>0&&!/(ETF|ETN|指數|債券|債|權證|正2|反1|槓桿|特別股)/i.test(String(r.Name??''))).length;
+          if(count<400)throw Error('PRIMARY_COVERAGE_'+count);
+          const minimum=Math.max(700,Math.ceil(count*0.98));
+          const rows=await loadTwseDatedMarket(date,minimum,new Map());
+          console.log(JSON.stringify({date,primary_count:count,minimum,dated_count:rows.length,coverage:rows.length/count,sample:rows.find(r=>r.symbol==='2330'),read_only:true}));
+          JS
