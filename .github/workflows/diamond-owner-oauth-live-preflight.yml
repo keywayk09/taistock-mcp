@@ -1,0 +1,83 @@
+name: Diamond Owner OAuth live read-only preflight
+
+on:
+  pull_request:
+    paths:
+      - 'src/v6/family-oauth-public-client-compat.ts'
+      - '.github/workflows/diamond-owner-oauth-live-preflight.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  live-preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Probe live OAuth discovery independently with curl
+        env:
+          PYTHONUNBUFFERED: '1'
+        run: |
+          python3 - <<'PY'
+          import json, socket, subprocess, tempfile, pathlib, re
+          mcp = 'https://taistock-mcp.keywayk09.workers.dev'
+          issuer = 'https://taistock-owner-oauth.keywayk09.workers.dev'
+          failures = []
+          for host in (mcp, issuer):
+              try:
+                  socket.getaddrinfo(host.split('//')[1], 443)
+                  print('DNS_OK', host)
+              except OSError as e:
+                  failures.append(('DNS', host))
+                  print('DNS_ERROR', host, str(e))
+          def request(label, url, payload=None, client='curl'):
+              with tempfile.TemporaryDirectory() as tmp:
+                  h = pathlib.Path(tmp) / 'headers'
+                  b = pathlib.Path(tmp) / 'body'
+                  args = ['curl','--silent','--show-error','--max-time','15','--dump-header',str(h),'--output',str(b),'--write-out','%{http_code}']
+                  if client == 'python':
+                      args += ['--user-agent','Python-urllib/3.14','--header','Accept: application/json, text/event-stream']
+                  if payload is not None:
+                      args += ['--header','Accept: application/json, text/event-stream','--header','Content-Type: application/json','--data-binary',json.dumps(payload)]
+                  result = subprocess.run(args + [url], capture_output=True, text=True)
+                  code = int(result.stdout.strip() or '0') if result.returncode == 0 else 0
+                  headers = {}
+                  if h.exists():
+                      for line in h.read_text(errors='replace').splitlines():
+                          if ':' in line:
+                              k,v=line.split(':',1)
+                              headers[k.lower()] = v.strip()
+                  raw = b.read_bytes()[:65536] if b.exists() else b''
+                  print('PROBE', label, client, 'HTTP', code, {k:headers[k] for k in ('server','cf-ray','cf-mitigated','content-type','www-authenticate') if k in headers})
+                  if code not in (200,401):
+                      body = raw.decode(errors='replace').lower()
+                      tags = [tag for tag in ('error 1010','error 1020','cloudflare','access denied','just a moment','forbidden','challenge') if tag in body]
+                      print('ERROR_CLASSIFICATION', label, tags, 'curl_exit', result.returncode)
+                  try: parsed = json.loads(raw)
+                  except (ValueError, UnicodeError): parsed = {}
+                  return code, headers, parsed
+          def check(condition, label):
+              if not condition:
+                  failures.append(label)
+                  print('FAIL',label)
+              else: print('PASS',label)
+          for base in (mcp, issuer):
+              request('health',base+'/health')
+          url = issuer+'/.well-known/oauth-authorization-server'
+          code, _, meta = request('issuer',url)
+          request('issuer-client-comparison',url,client='python')
+          check(code==200 and meta.get('issuer')==issuer and meta.get('authorization_endpoint')==issuer+'/authorize' and meta.get('token_endpoint')==issuer+'/oauth/token' and 'owner:full' in (meta.get('scopes_supported') or []) and 'family:read' not in (meta.get('scopes_supported') or []),'OWNER_ISSUER')
+          for path, expected_issuer, scope in (('/my-mcp',issuer,'owner:full'),('/mcp',issuer,'owner:full'),('/family-mcp',mcp,'family:read')):
+              metadata_url = mcp+'/.well-known/oauth-protected-resource'+path
+              code, _, meta = request('metadata'+path,metadata_url)
+              check(code==200 and meta.get('resource')==mcp+path and meta.get('authorization_servers')==[expected_issuer] and meta.get('scopes_supported')==[scope],'RESOURCE_METADATA '+path)
+              payload={'jsonrpc':'2.0','id':1,'method':'initialize','params':{'protocolVersion':'2025-03-26','capabilities':{},'clientInfo':{'name':'read-only-preflight','version':'1'}}}
+              code, headers, _ = request('initialize'+path,mcp+path,payload)
+              check(code==401,'UNAUTHENTICATED_DENIED '+path)
+              if path!='/family-mcp':
+                  challenge=headers.get('www-authenticate','')
+                  correct=metadata_url in challenge and ('scope="'+scope+'"') in challenge
+                  print('OWNER_BASELINE_CHALLENGE_'+('MATCH' if correct else 'MISMATCH' if code==401 else 'UNOBSERVABLE'),path)
+          print('LIVE_READ_ONLY_PREFLIGHT_COMPLETE', 'failures=',failures)
+          if failures: raise SystemExit(1)
+          PY

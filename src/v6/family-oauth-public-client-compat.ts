@@ -310,6 +310,40 @@ function ownerProtectedResourceMetadata(request: Request, pathname: string) {
   });
 }
 
+/**
+ * Keep Owner's HTTP authentication challenge tied to the same path-scoped
+ * resource metadata that advertises its dedicated OAuth issuer. The shared
+ * provider's generic challenge must not send Owner clients to root/Family
+ * discovery or advertise a different scope. Never authorize a request here.
+ */
+async function ownerAuthenticationChallenge(request: Request, response: Response) {
+  const url = new URL(request.url);
+  if (!OWNER_MCP_PATHS.has(url.pathname)) return response;
+  let error: string | undefined;
+  if (response.status === 401) {
+    const existing = response.headers.get("www-authenticate");
+    if (existing && !/^Bearer(?:\s|$)/i.test(existing)) return response;
+    if (/^Bearer\s+\S/i.test(request.headers.get("authorization") || "")) {
+      error = "invalid_token";
+    }
+  } else if (response.status === 403) {
+    try {
+      const body = await response.clone().json() as { error?: string };
+      if (body?.error !== "insufficient_owner_scope") return response;
+      error = "insufficient_scope";
+    } catch {
+      return response;
+    }
+  } else {
+    return response;
+  }
+  const metadata = new URL(`/.well-known/oauth-protected-resource${url.pathname}`, url.origin);
+  const headers = new Headers(response.headers);
+  headers.set("www-authenticate", `Bearer resource_metadata="${metadata}", scope="${OWNER_SCOPE}"${error ? `, error="${error}"` : ""}`);
+  headers.set("cache-control", "no-store");
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+}
+
 function unprotectedIngressMetadata() {
   return new Response("Not Found", {
     status: 404,
@@ -406,7 +440,8 @@ export function createFamilyOAuthPublicClientCompatWrapper(provider: ConcreteFet
 
       const authorizeNormalized = await normalizeAuthorizeRequest(request);
       const tokenNormalized = await normalizePublicTokenRequest(authorizeNormalized);
-      return provider.fetch(tokenNormalized, env, ctx);
+      const response = await provider.fetch(tokenNormalized, env, ctx);
+      return ownerAuthenticationChallenge(tokenNormalized, response);
     },
   };
 }
