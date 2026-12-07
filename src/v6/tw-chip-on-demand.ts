@@ -12,6 +12,7 @@ import {
   type SblShortSaleRow,
 } from "./tw-market-data.ts";
 import { normalizeTwseMiMargnOfficial } from "./twse-mi-margin-official.ts";
+import { getTpexInstitutionalPayload, getTpexMarginPayload } from "./tpex-cloudflare-transport.ts";
 
 export const TW_CHIP_ON_DEMAND_VERSION = "tw-chip-on-demand/v1.0.0";
 
@@ -92,32 +93,32 @@ function sourceDate(body: unknown): string | null {
   return null;
 }
 
-async function fetchJsonCached(url: string, fetcher: FetchLike): Promise<unknown> {
+async function fetchJsonCached(url: string, fetcher: FetchLike, exactReader?: () => Promise<unknown>, cacheKey = url): Promise<unknown> {
   const now = Date.now();
-  const cached = memoryCache.get(url);
+  const cached = memoryCache.get(cacheKey);
   if (cached && cached.expires_at > now) return cached.promise;
 
   const promise = (async () => {
-    const response = await fetcher(url, {
-      headers: {
-        Accept: "application/json,text/plain,*/*",
-        "User-Agent": "Diamond-On-Demand-Chip/1.0",
-      },
-    });
-    const text = await response.text();
-    if (!response.ok) throw new Error(`http_${response.status}:${text.slice(0, 160)}`);
+    if (exactReader) return exactReader();
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5_000);
     try {
-      return JSON.parse(text);
-    } catch {
-      throw new Error(`invalid_json:${text.slice(0, 160)}`);
-    }
+      const response = await fetcher(url, {
+        redirect: "manual", signal: controller.signal,
+        headers: { Accept: "application/json,text/plain,*/*", "User-Agent": "Diamond-On-Demand-Chip/1.0" },
+      });
+      const text = await response.text();
+      if (!response.ok) throw new Error(`http_${response.status}:${text.slice(0, 160)}`);
+      try { return JSON.parse(text); }
+      catch { throw new Error(`invalid_json:${text.slice(0, 160)}`); }
+    } finally { clearTimeout(timer); }
   })();
 
-  memoryCache.set(url, { expires_at: now + CACHE_TTL_MS, promise });
+  memoryCache.set(cacheKey, { expires_at: now + CACHE_TTL_MS, promise });
   try {
     return await promise;
   } catch (error) {
-    memoryCache.delete(url);
+    if (memoryCache.get(cacheKey)?.promise === promise) memoryCache.delete(cacheKey);
     throw error;
   }
 }
@@ -135,10 +136,11 @@ async function loadSource<T extends Row>(input: {
   symbol: string;
   fetcher: FetchLike;
   parser: (body: unknown, requestedDate: string) => T[];
+  exactReader?: () => Promise<unknown>;
 }): Promise<SourceResult<T>> {
   const retrievedAt = new Date().toISOString();
   try {
-    const body = await fetchJsonCached(input.url, input.fetcher);
+    const body = await fetchJsonCached(input.url, input.fetcher, input.exactReader, input.exactReader ? `${input.url}|${input.as_of}` : input.url);
     const observedDate = sourceDate(body);
     if (!observedDate) {
       return {
@@ -351,6 +353,7 @@ export async function getTwChipOnDemandSnapshot(input: {
       symbol,
       fetcher,
       parser: normalizeTpexInstitutional,
+      exactReader: () => getTpexInstitutionalPayload(asOf, fetcher),
     }),
     loadSource<MarginRow>({
       source_id: "twse_margin_short_mi_margn",
@@ -371,6 +374,7 @@ export async function getTwChipOnDemandSnapshot(input: {
       symbol,
       fetcher,
       parser: normalizeTpexMargin,
+      exactReader: () => getTpexMarginPayload(asOf, fetcher),
     }),
     loadSource<SecuritiesLendingRow>({
       source_id: "twse_securities_lending_twt72u",
