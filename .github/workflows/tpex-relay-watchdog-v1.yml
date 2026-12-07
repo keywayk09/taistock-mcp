@@ -131,6 +131,8 @@ jobs:
             tables=body.get('tables')
             if not isinstance(tables,list) or not tables or not isinstance(tables[0],dict):
               raise RuntimeError(f'{label}_tables_missing')
+            table_date=str(tables[0].get('date') or '')
+            if table_date and table_date!=f'{day.year-1911:03d}/{day.month:02d}/{day.day:02d}': raise RuntimeError(f'{label}_table_date_mismatch:{table_date}')
             rows=tables[0].get('data')
             rows=[r for r in rows if isinstance(r,list)] if isinstance(rows,list) else []
             if not rows: raise RuntimeError(f'{label}_exact_date_empty')
