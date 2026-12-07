@@ -23,7 +23,7 @@ jobs:
           if(!res.ok)throw Error('PRIMARY_HTTP_'+res.status);
           const body=await res.json();
           if(!Array.isArray(body))throw Error('PRIMARY_SCHEMA');
-          const count=body.filter(r=>/^\d{4}$/.test(String(r.Code??''))&&Number(String(r.ClosingPrice??'').replaceAll(',',''))>0&&!/(ETF|ETN|指數|債券|債|權證|正2|反1|槓桿|特別股)/i.test(String(r.Name??''))).length;
+          const count=body.filter(r=>/^[1-9]\d{3}$/.test(String(r.Code??''))&&Number(String(r.ClosingPrice??'').replaceAll(',',''))>0&&!/(ETF|ETN|指數|債券|債|權證|正2|反1|槓桿|特別股)/i.test(String(r.Name??''))).length;
           if(count<400)throw Error('PRIMARY_COVERAGE_'+count);
           const minimum=Math.max(700,Math.ceil(count*0.98));
           const rows=await loadTwseDatedMarket(date,minimum,new Map());
