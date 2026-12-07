@@ -62,3 +62,39 @@ assert.match(fullMarketHealthRoute, /loadStableMarketUniverse\(\)/);
 assert.doesNotMatch(fullMarketHealthRoute, /loadStableMarketUniverse\(true\)/);
 
 console.log("stable market + swing source contracts locked");
+
+
+import { loadTpexCompanyMasterWithRetry } from "../src/v6/tpex-company-master-recovery.ts";
+
+{
+  let calls = 0;
+  const rows = await loadTpexCompanyMasterWithRetry(async () => {
+    calls++;
+    if (calls === 1) throw new Error("HTTP 503");
+    return [1, 2, 3];
+  }, 3, async () => {});
+  assert.deepEqual(rows, [1, 2, 3]);
+  assert.equal(calls, 2);
+}
+{
+  let calls = 0;
+  await assert.rejects(loadTpexCompanyMasterWithRetry(async () => {
+    calls++;
+    if (calls === 1) throw new Error("HTTP 302 redirect blocked");
+    return [];
+  }, 3, async () => {}), /attempt 1: HTTP 302 redirect blocked; attempt 2: ordinary-stock universe only 0\/3/);
+  assert.equal(calls, 2);
+}
+{
+  let calls = 0;
+  assert.deepEqual(await loadTpexCompanyMasterWithRetry(async () => {
+    calls++;
+    return [1, 2, 3];
+  }, 3, async () => {}), [1, 2, 3]);
+  assert.equal(calls, 1);
+}
+assert.match(stable, /loadTpexCompanyMasterWithRetry\(\(\) => loadCompanyMaster\(MOPSFIN_TPEX_COMPANIES_CSV/);
+assert.match(stable, /errors: \[errorText\(otcMetaResult\.reason\)\]/);
+assert.match(stable, /if \(inflightUniverse\) return inflightUniverse/);
+assert.match(stable, /const stablePromise = loadStableMarketUniverse\(\);\s*await stablePromise\.catch/);
+console.log("TPEx bounded retry and source error retention: PASS");
