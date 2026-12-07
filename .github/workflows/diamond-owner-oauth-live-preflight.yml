@@ -1,0 +1,68 @@
+name: Diamond Owner OAuth live read-only preflight
+
+on:
+  pull_request:
+    paths:
+      - 'src/v6/family-oauth-public-client-compat.ts'
+      - '.github/workflows/diamond-owner-oauth-live-preflight.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  live-preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Probe existing public OAuth discovery and unauthenticated MCP challenge
+        env:
+          PYTHONUNBUFFERED: '1'
+        run: |
+          python3 - <<'PY'
+          import json, socket, urllib.request, urllib.error
+          mcp = 'https://taistock-mcp.keywayk09.workers.dev'
+          issuer = 'https://taistock-owner-oauth.keywayk09.workers.dev'
+          for host in (mcp, issuer):
+              socket.getaddrinfo(host.split('//')[1], 443)
+              print('DNS_OK', host)
+          def request(url, data=None):
+              headers = {'Accept': 'application/json, text/event-stream'}
+              if data is not None:
+                  headers['Content-Type'] = 'application/json'
+              req = urllib.request.Request(url, data=data, headers=headers)
+              try:
+                  with urllib.request.urlopen(req, timeout=15) as res:
+                      return res.status, res.headers, res.read(65536)
+              except urllib.error.HTTPError as e:
+                  return e.code, e.headers, e.read(65536)
+          code, _, raw = request(issuer + '/.well-known/oauth-authorization-server')
+          assert code == 200, ('issuer metadata HTTP', code)
+          meta = json.loads(raw)
+          assert meta['issuer'] == issuer
+          assert meta['authorization_endpoint'] == issuer + '/authorize'
+          assert meta['token_endpoint'] == issuer + '/oauth/token'
+          assert 'owner:full' in meta['scopes_supported']
+          assert 'family:read' not in meta['scopes_supported']
+          print('OWNER_ISSUER_OK')
+          for path, expected_issuer, scope in (
+              ('/my-mcp', issuer, 'owner:full'),
+              ('/mcp', issuer, 'owner:full'),
+              ('/family-mcp', mcp, 'family:read')):
+              metadata_url = mcp + '/.well-known/oauth-protected-resource' + path
+              code, _, raw = request(metadata_url)
+              assert code == 200, (path, 'resource metadata HTTP', code)
+              meta = json.loads(raw)
+              assert meta['resource'] == mcp + path
+              assert meta['authorization_servers'] == [expected_issuer]
+              assert meta['scopes_supported'] == [scope]
+              print('RESOURCE_METADATA_OK', path)
+              payload = json.dumps({'jsonrpc':'2.0','id':1,'method':'initialize','params':{'protocolVersion':'2025-03-26','capabilities':{},'clientInfo':{'name':'read-only-preflight','version':'1'}}}).encode()
+              code, headers, _ = request(mcp + path, payload)
+              challenge = headers.get('WWW-Authenticate', '')
+              print('CHALLENGE', path, 'HTTP', code, challenge)
+              assert code == 401, (path, 'unauthenticated access must be denied', code)
+              if path != '/family-mcp':
+                  correct = metadata_url in challenge and ('scope="' + scope + '"') in challenge
+                  print('OWNER_BASELINE_CHALLENGE_' + ('MATCH' if correct else 'MISMATCH'), path)
+          print('LIVE_READ_ONLY_PREFLIGHT_COMPLETE; challenge mismatches are diagnostic baseline evidence, not post-deploy acceptance.')
+          PY
