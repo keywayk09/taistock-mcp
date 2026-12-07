@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFormalBlindOhlc } from "../src/v6/formal-blind-ohlc-reader.ts";
+import { readFormalBlindOhlc, isExpectedUnverifiedCanary } from "../src/v6/formal-blind-ohlc-reader.ts";
 
 const HEADER = "symbol,bar_time_tw,ts_ms,open,high,low,close,volume,source,updated_at_ms,trade_date,updated_at,ingest_id,export_batch,export_status";
 const symbol = "2426";
@@ -156,4 +156,23 @@ import {readFileSync} from "node:fs";
  assert.match(workflow,/check-formal-blind-canary\.py "\$code" "\$body"/);
  assert.doesNotMatch(workflow,/cat \/tmp\/formal-blind-canary\.json/);
  console.log("FORMAL production canary preserves blocked HTTP diagnostics without row leakage: PASS");
+}
+
+{
+ const deniedReceipt={ok:true,symbol,trade_date:date,timeframe:"1m",decision_time:"09:03:00",
+  formal_blind_eligible:false,eligibility_reason:"verification_required",verification:{accepted_for_research:false}};
+ const fetchDenied=async()=>Response.json(deniedReceipt);
+ const denied=await readFormalBlindOhlc(env,input,fetchDenied as any);
+ assert.equal(isExpectedUnverifiedCanary(denied as any,input),true);
+ assert.equal(isExpectedUnverifiedCanary(httpFail as any,input),false);
+ assert.equal(isExpectedUnverifiedCanary(networkFail as any,input),false);
+ assert.equal(isExpectedUnverifiedCanary(rejected as any,input),false);
+ assert.equal(isExpectedUnverifiedCanary({...denied,returned:1} as any,input),false);
+ assert.equal(isExpectedUnverifiedCanary({...denied,canonical_verification_receipt:{...deniedReceipt,symbol:"9999"}} as any,input),false);
+ assert.equal(isExpectedUnverifiedCanary({...denied,canonical_verification_receipt:{...deniedReceipt,verification:{accepted_for_research:true}}} as any,input),false);
+ const source=readFileSync("src/index-v6.ts","utf8");
+ assert.match(source,/const FORMAL_BLIND_CANARY = Object\.freeze\(\{\s*symbol: "1301"/);
+ assert.match(source,/FORMAL_BLIND_NEGATIVE_CANARY = Object\.freeze\(\{ \.\.\.FORMAL_BLIND_CANARY, symbol: "2426"/);
+ assert.match(source,/status: eligible && negativePassed \? 200 : 503/);
+ console.log("FORMAL frozen positive control and exact canonical negative control: PASS");
 }
