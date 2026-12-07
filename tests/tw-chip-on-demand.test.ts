@@ -48,9 +48,10 @@ function makeFetcher(t86Date = "20260903") {
     if (url.includes("/marginTrading/MI_MARGN")) return jsonResponse(data.margin);
     if (url.includes("/exchangeReport/TWT72U")) return jsonResponse(data.lending);
     if (url.includes("/marginTrading/TWT93U")) return jsonResponse(data.sbl);
-    // OTC sources are deliberately empty in this listed-stock fixture. The
-    // gateway must infer listed market from exact-date listed rows and must not
-    // let irrelevant OTC source emptiness block the selected market layers.
+    // OTC official exact-date datasets contain other stocks, not 2330.
+    if (url.includes("tpex_3insti_daily_trading") || url.includes("tpex_mainboard_margin_balance")) {
+      return jsonResponse([{ Date: date, "證券代號": "5347", "證券名稱": "世界" }]);
+    }
     return jsonResponse([]);
   };
   return { fetcher, calls: () => calls };
@@ -89,3 +90,50 @@ resetTwChipOnDemandCacheForTests();
 }
 
 console.log("TW chip on-demand exact-date tests passed");
+
+resetTwChipOnDemandCacheForTests();
+{
+  let modernCalls = 0;
+  const listed = makeFetcher();
+  const row = Array(24).fill("0");
+  row[0] = "5347"; row[1] = "世界"; row[10] = "1200000"; row[13] = "100000"; row[22] = "5000"; row[23] = "1305000";
+  const fetcher: typeof fetch = async (input, init) => {
+    const url = String(input);
+    if (url.includes("tpex_3insti_daily_trading")) {
+      assert.equal(init?.redirect, "manual");
+      assert.ok(init?.signal);
+      return new Response("", { status: 302, headers: {location:"https://www.tpex.org.tw/errors"} });
+    }
+    if (url.includes("/market-data/tpex-relay/")) return new Response("missing", {status:404});
+    if (url.includes("/www/zh-tw/insti/dailyTrade")) {
+      modernCalls++;
+      return jsonResponse({date:"20260903", tables:[{date:"115/09/03", data:[row]}]});
+    }
+    return listed.fetcher(input, init);
+  };
+  const result = await getTwChipOnDemandSnapshot({symbol:"5347",as_of:date,fetcher});
+  assert.equal(modernCalls,1);
+  assert.equal(result.market,"otc");
+  assert.equal(result.layers.institutional.status,"READY");
+  assert.equal(result.layers.institutional.source_date_verified,true);
+  assert.equal(result.previous_day_substitution,false);
+  const oldDate = await getTwChipOnDemandSnapshot({symbol:"5347",as_of:"2026-09-02",fetcher});
+  assert.equal(modernCalls,2,"exact-date cache must not cross dates");
+  assert.notEqual(oldDate.layers.institutional.status,"READY");
+}
+resetTwChipOnDemandCacheForTests();
+{
+  const listed=makeFetcher();
+  const fetcher: typeof fetch=async (input,init)=>{
+    if(String(input).includes("tpex.org.tw") || String(input).includes("/market-data/tpex-relay/")) {
+      return new Response("blocked",{status:503});
+    }
+    return listed.fetcher(input,init);
+  };
+  const result=await getTwChipOnDemandSnapshot({symbol:"2330",as_of:date,fetcher});
+  assert.equal(result.status,"READY","OTC transport failure cannot block verified listed chip data");
+  assert.equal(result.layers.institutional.status,"READY");
+  assert.equal(result.layers.margin_short.status,"READY");
+  assert.equal(result.source_health.find(s=>s.source_id==="tpex_institutional_daily")?.status,"ERROR");
+}
+console.log("TPEx exact-date failover, cache isolation and cross-market failure containment: PASS");
