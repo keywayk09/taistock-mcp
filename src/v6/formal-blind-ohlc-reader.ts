@@ -65,6 +65,24 @@ function noTradeReceiptMatches(receipt: AnyRecord | null, args: FormalBlindArgs)
     && receipt?.verification?.runtime_official_fetch === false;
 }
 
+// Diagnostics only: a known non-member must be denied by a real canonical
+// verification response, not by a timeout, network failure or unrelated error.
+export function isExpectedUnverifiedCanary(record: AnyRecord, args: FormalBlindArgs): boolean {
+  const receipt = record.canonical_verification_receipt as AnyRecord | null;
+  return record.blocked === true
+    && record.formal_blind_eligible === false
+    && record.formal_research_eligible === false
+    && record.scorecard_eligible === false
+    && record.eligibility_reason === "verification_required"
+    && record.retryable_transport_error !== true
+    && record.returned === 0
+    && Array.isArray(record.rows) && record.rows.length === 0
+    && identityMatches(receipt,args)
+    && receipt?.eligibility_reason === "verification_required"
+    && receipt?.formal_blind_eligible === false
+    && receipt?.verification?.accepted_for_research === false;
+}
+
 function requestBase(input: FormalBlindArgs) {
   return {
     ok: false,

@@ -20,8 +20,16 @@ def check(http, body):
     verification = obj(receipt.get("verification"))
     flags = {key: flag(body.get(key)) for key in
              ("dry_run", "read_only", "formal_blind_eligible", "formal_research_eligible", "scorecard_eligible")}
+    positive = obj(body.get("canary"))
+    negative = obj(body.get("negative_control"))
+    negative_identity = obj(negative.get("canary"))
+    def fixed_identity(x, symbol):
+        return x.get("symbol") == symbol and x.get("trade_date") == "2026-08-27" and x.get("timeframe") == "1m" and x.get("decision_time") == "10:00:00"
     checks = {
         **flags,
+        "positive_control_identity": fixed_identity(positive, "1301"),
+        "negative_control_identity": fixed_identity(negative_identity, "2426"),
+        "negative_control_verified_denial": flag(negative.get("passed")) and negative.get("formal_blind_eligible") is False and negative.get("eligibility_reason") == "verification_required",
         "cutoff_leakage_validated": flag(cutoff.get("leakage_validated")),
         "cutoff_prefix_completeness": flag(cutoff.get("prefix_completeness")),
         "canonical_formal_blind_eligible": flag(receipt.get("formal_blind_eligible")),
@@ -36,6 +44,7 @@ def check(http, body):
                "eligibility_reason": token(body.get("eligibility_reason")),
                "canonical_reason": token(receipt.get("eligibility_reason")),
                "verification_mode": token(verification.get("verification_mode")),
+               "negative_control_reason": token(negative.get("eligibility_reason")),
                "failed_checks": [k for k, v in checks.items() if not v]}
     return http == 200 and body.get("status") == "ok" and all(checks.values()), summary
 
@@ -47,7 +56,13 @@ def self_test():
                     "cutoff": {"leakage_validated": True, "prefix_completeness": True},
                     "verification": {"accepted_for_research": True}},
                 policy="NO_ROWS_NO_BARS_NO_POST_DECISION_VALUES")
+    control = dict(symbol="1301", trade_date="2026-08-27", timeframe="1m", decision_time="10:00:00")
+    good["canary"] = control
+    good["negative_control"] = dict(canary=dict(control, symbol="2426"), passed=True, formal_blind_eligible=False, eligibility_reason="verification_required")
     assert check(200, good)[0]
+    assert not check(200, dict(good, canary=dict(control, symbol="2426")))[0]
+    assert not check(200, dict(good, negative_control=dict(good["negative_control"], passed=False)))[0]
+    assert not check(200, dict(good, negative_control=dict(good["negative_control"], eligibility_reason="CANONICAL_VERIFICATION_HTTP_503")))[0]
     assert not check(503, good)[0]
     blocked = dict(good, status="blocked", eligibility_reason="CANONICAL_VERIFICATION_HTTP_503",
                    canonical_verification={"eligibility_reason": "PENDING_VERIFICATION"})

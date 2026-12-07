@@ -6,7 +6,7 @@ import { getTwMarketDataDayStatus } from "./v6/market-data-day-status";
 import { createComposedMcpRuntime } from "./v6/mcp-runtime-composition";
 import { getResearchStatus, isAuthorizedResearchRequest } from "./v6/research-pipeline";
 import { TW_MARKET_DATA_VERSION } from "./v6/tw-market-data-github";
-import { FORMAL_BLIND_OHLC_READER_VERSION, readFormalBlindOhlc } from "./v6/formal-blind-ohlc-reader";
+import { FORMAL_BLIND_OHLC_READER_VERSION, readFormalBlindOhlc, isExpectedUnverifiedCanary } from "./v6/formal-blind-ohlc-reader";
 
 export { FamilyMCP, MyMCP } from "./v6/mcp-runtime-composition";
 
@@ -21,13 +21,17 @@ const FAMILY_SMART_REST_PATHS = new Set([
   "/api/family/status",
 ]);
 
+// Fixed positive control: lowest stock code in the existing 2026-08-27 frozen and VERIFIED set.
 const FORMAL_BLIND_CANARY = Object.freeze({
-  symbol: "2426",
+  symbol: "1301",
   trade_date: "2026-08-27",
   timeframe: "1m" as const,
   decision_time: "10:00:00",
   limit: 300,
 });
+
+// Original canary is outside the frozen universe and has no dated receipt; retain it as a negative control.
+const FORMAL_BLIND_NEGATIVE_CANARY = Object.freeze({ ...FORMAL_BLIND_CANARY, symbol: "2426" });
 
 function taipeiDateFromMs(ms: number) {
   return new Intl.DateTimeFormat("en-CA", {
@@ -175,6 +179,8 @@ const publicAppHandler = {
 
     if (url.pathname === "/health/formal-blind" && request.method === "GET") {
       const result = await readFormalBlindOhlc(env, FORMAL_BLIND_CANARY);
+      const negative = await readFormalBlindOhlc(env, FORMAL_BLIND_NEGATIVE_CANARY);
+      const negativePassed = isExpectedUnverifiedCanary(negative as Record<string, any>, FORMAL_BLIND_NEGATIVE_CANARY);
       const record = result as Record<string, any>;
       const receipt = record.canonical_verification_receipt as Record<string, any> | null;
       const eligible = record.formal_blind_eligible === true
@@ -188,10 +194,11 @@ const publicAppHandler = {
         && receipt?.verification?.accepted_for_research === true;
 
       return Response.json({
-        status: eligible ? "ok" : "blocked",
+        status: eligible && negativePassed ? "ok" : "blocked",
         dry_run: true,
         read_only: true,
         canary: FORMAL_BLIND_CANARY,
+        negative_control: { canary: FORMAL_BLIND_NEGATIVE_CANARY, passed: negativePassed, eligibility_reason: negative.eligibility_reason || null, formal_blind_eligible: negative.formal_blind_eligible === true },
         formal_reader_version: record.formal_reader_version || FORMAL_BLIND_OHLC_READER_VERSION,
         data_status: record.data_status || null,
         formal_blind_eligible: record.formal_blind_eligible === true,
@@ -225,7 +232,7 @@ const publicAppHandler = {
           },
         } : null,
         policy: "NO_ROWS_NO_BARS_NO_POST_DECISION_VALUES",
-      }, { status: eligible ? 200 : 503 });
+      }, { status: eligible && negativePassed ? 200 : 503 });
     }
 
     if (url.pathname === "/market-data/status" && request.method === "GET") {
