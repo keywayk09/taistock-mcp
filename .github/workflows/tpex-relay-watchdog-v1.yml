@@ -131,20 +131,32 @@ jobs:
             tables=body.get('tables')
             if not isinstance(tables,list) or not tables or not isinstance(tables[0],dict):
               raise RuntimeError(f'{label}_tables_missing')
+            table_date=str(tables[0].get('date') or '')
+            if table_date and table_date!=f'{day.year-1911:03d}/{day.month:02d}/{day.day:02d}': raise RuntimeError(f'{label}_table_date_mismatch:{table_date}')
             rows=tables[0].get('data')
             rows=[r for r in rows if isinstance(r,list)] if isinstance(rows,list) else []
             if not rows: raise RuntimeError(f'{label}_exact_date_empty')
             return rows
 
+          def valid_existing(base,trade_date,name,meta):
+            if not isinstance(meta,dict) or meta.get('source_date')!=trade_date or meta.get('file')!=name+'.json': return False
+            try:
+              payload=(base/meta['file']).read_text(encoding='utf-8').rstrip()
+              rows=json.loads(payload)
+              return bool(rows) and isinstance(rows,list) and len(rows)==int(meta.get('row_count') or 0) and hashlib.sha256(payload.encode()).hexdigest()==meta.get('sha256') and all(isinstance(r,dict) and str(r.get('Date') or r.get('date') or r.get('TradeDate') or r.get('日期') or r.get('資料日期')) in (trade_date,trade_date.replace('-',''),str(int(trade_date[:4])-1911)+trade_date[5:].replace('-','')) for r in rows)
+            except Exception: return False
+
           day=target_date(); trade_date=day.isoformat(); base=ROOT/trade_date
           manifest_path=base/'manifest.json'
+          existing={}
           if manifest_path.exists():
-            try:
-              existing=json.loads(manifest_path.read_text(encoding='utf-8'))
-            except: existing={}
-            if existing.get('schema')=='TPEX_OFFICIAL_RELAY_V2' and existing.get('status')=='COMPLETE' and all(k in (existing.get('datasets') or {}) for k in REQUIRED):
-              print(f'WATCHDOG NOOP already COMPLETE {trade_date}')
-              raise SystemExit(0)
+            try: existing=json.loads(manifest_path.read_text(encoding='utf-8'))
+            except Exception: existing={}
+          if existing.get('schema')!='TPEX_OFFICIAL_RELAY_V2' or existing.get('trade_date')!=trade_date or existing.get('source_owner')!='TPEx': existing={}
+          retained={k:v for k,v in (existing.get('datasets') or {}).items() if k in REQUIRED and valid_existing(base,trade_date,k,v)}
+          if all(k in retained for k in REQUIRED):
+            print(f'WATCHDOG NOOP already COMPLETE {trade_date}')
+            raise SystemExit(0)
 
           roc=urllib.parse.quote(f'{day.year-1911:03d}/{day.month:02d}/{day.day:02d}',safe='')
           ad=urllib.parse.quote(day.strftime('%Y/%m/%d'),safe='')
@@ -153,9 +165,17 @@ jobs:
             'margin':f'https://www.tpex.org.tw/www/zh-tw/margin/balance?date={roc}&id=&response=json',
             'sbl':f'https://www.tpex.org.tw/www/zh-tw/margin/sbl?date={ad}&id=&response=json',
           }
-          inst=exact_table(urls['institutional'],'TPEX_INSTI_WATCHDOG',day)
-          margin=exact_table(urls['margin'],'TPEX_MARGIN_WATCHDOG',day)
-          sbl=exact_table(urls['sbl'],'TPEX_SBL_WATCHDOG',day)
+          errors={k:v for k,v in (existing.get('capture_errors') or {}).items() if k in REQUIRED and k not in retained}
+          def capture(keys,url,label):
+            if all(k in retained for k in keys): return []
+            try: return exact_table(url,label,day)
+            except Exception as exc:
+              for key in keys:
+                if key not in retained: errors[key]=f'{type(exc).__name__}: {exc}'[:300]
+              return []
+          inst=capture(('institutional',),urls['institutional'],'TPEX_INSTI_WATCHDOG')
+          margin=capture(('margin',),urls['margin'],'TPEX_MARGIN_WATCHDOG')
+          sbl=capture(('sbl_balance','sbl_volume'),urls['sbl'],'TPEX_SBL_WATCHDOG')
 
           datasets={
             'institutional':[
@@ -175,26 +195,32 @@ jobs:
               for r in sbl if len(r)>9 and clean(r[0])
             ],
           }
-          if any(not datasets[k] for k in REQUIRED): raise RuntimeError('watchdog_normalization_empty')
 
           base.mkdir(parents=True,exist_ok=True)
           now=dt.datetime.now(dt.timezone.utc).isoformat().replace('+00:00','Z')
-          manifest={'schema':'TPEX_OFFICIAL_RELAY_V2','trade_date':trade_date,'captured_at_utc':now,'source_owner':'TPEx','transport':'GitHub hosted runner exact-date watchdog','canonical_storage':'keywayk09/tv-papertrader main/data','datasets':{},'capture_errors':{},'status':'COMPLETE','missing_datasets':[]}
+          manifest={'schema':'TPEX_OFFICIAL_RELAY_V2','trade_date':trade_date,'captured_at_utc':now,'source_owner':'TPEx','transport':'GitHub hosted runner exact-date watchdog','canonical_storage':'keywayk09/tv-papertrader main/data','datasets':dict(retained),'capture_errors':errors,'status':'PARTIAL','missing_datasets':[]}
           endpoint={'institutional':urls['institutional'],'margin':urls['margin'],'sbl_balance':urls['sbl'],'sbl_volume':urls['sbl']}
           for name,rows in datasets.items():
+            if name in retained: continue
+            if not rows:
+              errors.setdefault(name,'watchdog_normalization_empty')
+              continue
+            errors.pop(name,None)
             payload=json.dumps(rows,ensure_ascii=False,separators=(',',':'),sort_keys=True)
             digest=hashlib.sha256(payload.encode()).hexdigest(); filename=f'{name}.json'
             (base/filename).write_text(payload+'\n',encoding='utf-8')
             manifest['datasets'][name]={'source_date':trade_date,'row_count':len(rows),'sha256':digest,'endpoint':endpoint[name],'file':filename}
+          manifest['missing_datasets']=[k for k in REQUIRED if k not in manifest['datasets']]
+          manifest['status']='COMPLETE' if not manifest['missing_datasets'] else 'PARTIAL'
           manifest_path.write_text(json.dumps(manifest,ensure_ascii=False,indent=2,sort_keys=True)+'\n',encoding='utf-8')
 
           latest_path=ROOT/'latest.json'; latest_date=''
           if latest_path.exists():
             try: latest_date=str(json.loads(latest_path.read_text()).get('trade_date') or '')
             except: pass
-          if not latest_date or trade_date>=latest_date:
+          if manifest['datasets'] and (not latest_date or trade_date>=latest_date):
             latest_path.write_text(json.dumps({'schema':'TPEX_OFFICIAL_RELAY_LATEST_V2','trade_date':trade_date,'updated_at_utc':now},indent=2,sort_keys=True)+'\n')
-          print(json.dumps({'status':'PASS','trade_date':trade_date,'rows':{k:len(v) for k,v in datasets.items()}},ensure_ascii=False))
+          print(json.dumps({'status':manifest['status'],'trade_date':trade_date,'ready':sorted(manifest['datasets']),'missing':manifest['missing_datasets'],'capture_errors':errors},ensure_ascii=False))
           PY
       - name: Publish watchdog relay snapshot
         if: github.event_name != 'pull_request'
@@ -219,3 +245,18 @@ jobs:
           fi
           git commit -m 'market-data: watchdog refresh exact-date TPEx relay'
           git push origin HEAD:refs/heads/market-data-relay
+      - name: Enforce report-critical readiness after publication
+        if: github.event_name != 'pull_request'
+        env:
+          REQUESTED_TRADE_DATE: ${{ github.event.inputs.trade_date || '' }}
+        run: |
+          python3 - <<'PY'
+          import datetime as dt, json, os, pathlib
+          from zoneinfo import ZoneInfo
+          now=dt.datetime.now(ZoneInfo('Asia/Taipei'))
+          day=dt.date.fromisoformat(os.environ['REQUESTED_TRADE_DATE']) if os.environ.get('REQUESTED_TRADE_DATE') else now.date()-dt.timedelta(days=int(now.hour<17))
+          if not os.environ.get('REQUESTED_TRADE_DATE'):
+            while day.weekday()>=5: day-=dt.timedelta(days=1)
+          m=json.loads((pathlib.Path('/tmp/tpex-watchdog/data/market-data/tpex-relay')/day.isoformat()/'manifest.json').read_text())
+          if any(k not in m.get('datasets',{}) for k in ('institutional','margin')): raise SystemExit('REPORT_CRITICAL_RELAY_PENDING')
+          PY

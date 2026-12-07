@@ -257,3 +257,33 @@ try {
 }
 
 console.log("P19 exact-date monotonic TPEx daily + historical no-trading evidence contracts passed");
+
+
+{
+  const fixture = embeddedPython(watchdogRelay)
+    .replace("ROOT=pathlib.Path('/tmp/tpex-watchdog/data/market-data/tpex-relay')", "ROOT=pathlib.Path(os.environ['FIXTURE_ROOT'])")
+    .replace("day=target_date(); trade_date=day.isoformat(); base=ROOT/trade_date", [
+      "def exact_table(url,label,day):",
+      "  if 'SBL' in label: raise RuntimeError('SBL_NOT_YET_PUBLISHED')",
+      "  if 'MARGIN' in label and os.environ.get('FIXTURE_PHASE')=='1': raise RuntimeError('MARGIN_PENDING')",
+      "  if 'INSTI' in label and os.environ.get('FIXTURE_PHASE')=='2': raise RuntimeError('INSTITUTIONAL_MUST_BE_RETAINED')",
+      "  row=['0']*24; row[0]='5347'; row[1]='Fixture'; row[10]='100'; row[13]='20'; row[22]='5'; row[23]='125'",
+      "  return [row]",
+      "day=dt.date(2026,12,7); trade_date=day.isoformat(); base=ROOT/trade_date",
+    ].join("\n"));
+  const dir=fs.mkdtempSync(path.join(root,".relay-fixture-"));
+  try {
+    const run=(phase:string)=>spawnSync("python3",["-c",fixture],{encoding:"utf8",env:{...process.env,FIXTURE_ROOT:dir,FIXTURE_PHASE:phase}});
+    const manifest=()=>JSON.parse(fs.readFileSync(path.join(dir,"2026-12-07","manifest.json"),"utf8"));
+    const first=run("1"); assert.equal(first.status,0,first.stderr);
+    const m1=manifest(); assert.equal(m1.status,"PARTIAL"); assert.deepEqual(Object.keys(m1.datasets),["institutional"]);
+    assert.ok(m1.capture_errors.margin); assert.ok(m1.capture_errors.sbl_balance);
+    const second=run("2"); assert.equal(second.status,0,second.stderr);
+    const m2=manifest(); assert.equal(m2.status,"PARTIAL"); assert.deepEqual(Object.keys(m2.datasets).sort(),["institutional","margin"]);
+    assert.deepEqual(m2.datasets.institutional,m1.datasets.institutional);
+    assert.equal(m2.capture_errors.institutional,undefined);
+    assert.deepEqual(m2.missing_datasets,["sbl_balance","sbl_volume"]);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(dir,"latest.json"),"utf8")).trade_date,"2026-12-07");
+  } finally {fs.rmSync(dir,{recursive:true,force:true});}
+}
+console.log("TPEx watchdog partial exact-date publication and monotonic retention: PASS");
