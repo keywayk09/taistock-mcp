@@ -55,7 +55,7 @@ async function currentWithLegacyHistory(
   historyReader: (env: Env, input: QueryInput) => Promise<any>,
 ) {
   const [current, history] = await Promise.all([
-    getTwChipOnDemandSnapshot({ symbol: input.symbol, as_of: input.as_of }),
+    getTwChipOnDemandSnapshot({ symbol: input.symbol, as_of: input.as_of, only_layer: layer }),
     boundedOptionalRead(() => historyReader(env, input), 8_000, reason => ({ ok: false, status: "UNAVAILABLE", as_of: null, rows: [], reason })),
   ]);
   const currentLayer = current.layers[layer];
