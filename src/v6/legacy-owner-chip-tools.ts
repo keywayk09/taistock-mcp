@@ -3,6 +3,7 @@ import { z } from "zod";
 import { getTwBrokerProviderBundleOnDemand } from "./broker-provider-bundle-router.ts";
 import { getTwMarketChipSummaryPublished } from "./market-data-published-gateway.ts";
 import { getTwChipOnDemandSnapshot } from "./tw-chip-on-demand.ts";
+import { boundedOptionalRead } from "./bounded-optional-read.ts";
 import { runFamilyCreditSblQueryFastPath } from "./tw-credit-sbl-query-fast-path.ts";
 
 export const LEGACY_OWNER_CHIP_OVERRIDE_TOOL_NAMES = Object.freeze([
@@ -60,11 +61,11 @@ async function currentAndHistory(env: Env, input: {
 }) {
   const [current, history] = await Promise.all([
     getTwChipOnDemandSnapshot({ symbol: input.symbol, as_of: input.as_of }),
-    getTwMarketChipSummaryPublished(env, {
+    boundedOptionalRead(() => getTwMarketChipSummaryPublished(env, {
       symbol: input.symbol,
       as_of: input.as_of,
       calendar_days: input.calendar_days,
-    }),
+    }), 8_000, reason => ({ ok: false, status: "UNAVAILABLE", data_as_of: null, layers: {}, reason })),
   ]);
   return { current, history: history as Record<string, any> };
 }
