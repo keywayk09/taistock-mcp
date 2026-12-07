@@ -610,6 +610,54 @@ async function healthData(env: Env, testSymbol: string) {
   };
 }
 
+// Display-only ranking requests do not require the unrequested market.
+async function loadScopedMarket(market: LegacyMarket): Promise<MarketSnapshot> {
+  if (market === "TSE") {
+    const metadata = await loadCompanyMaster(MOPSFIN_TWSE_COMPANIES_CSV, "TWSE").catch(() => [] as CompanyMeta[]);
+    return loadTwseOfficial(new Map(metadata.map(item => [item.symbol, item])));
+  }
+  try {
+    const metadata = await loadTpexCompanyMasterWithRetry(() => loadCompanyMaster(MOPSFIN_TPEX_COMPANIES_CSV, "TPEx"), MIN_COVERAGE.TPEx);
+    return loadTpexMopsMis(metadata);
+  } catch (error) {
+    return { market: "TPEx", provider: "UNAVAILABLE", rows: [], raw_count: 0, normalized_count: 0, errors: [errorText(error)] };
+  }
+}
+
+export async function loadScopedMarketRankings(
+  markets: LegacyMarket[],
+  ranking: "gainers" | "losers" | "volume" | "value",
+  topN: number,
+  loader: (market: LegacyMarket) => Promise<MarketSnapshot> = loadScopedMarket,
+) {
+  const requested = [...new Set(markets)];
+  const results = await Promise.all(requested.map(async market => {
+    const snapshot = await loader(market).catch(error => ({
+      market: market === "TSE" ? "TWSE" as const : "TPEx" as const,
+      provider: "UNAVAILABLE", rows: [], raw_count: 0, normalized_count: 0, errors: [errorText(error)],
+    }));
+    const expectedMarket = market === "TSE" ? "TWSE" : "TPEx";
+    const ready = snapshot.market === expectedMarket
+      && snapshot.normalized_count >= MIN_COVERAGE[expectedMarket]
+      && snapshot.errors.length === 0;
+    return { market, provider: snapshot.provider, count: snapshot.normalized_count,
+      status: ready ? "READY" : "UNAVAILABLE", data: ready ? rankingRows(snapshot.rows, ranking, topN) : null,
+      errors: ready ? [] : (snapshot.errors.length ? snapshot.errors : ["MARKET_COVERAGE_OR_IDENTITY_INVALID"]) };
+  }));
+  const readyCount = results.filter(result => result.status === "READY").length;
+  return {
+    source: "TWSE official + MOPSFIN/TWSE MIS",
+    version: STABLE_MARKET_TOOLS_VERSION,
+    source_contract: STABLE_MARKET_SOURCE_CONTRACT,
+    ranking, retrieved_at: new Date().toISOString(),
+    status: readyCount === results.length && readyCount > 0 ? "READY" : readyCount > 0 ? "PARTIAL" : "UNAVAILABLE",
+    requested_markets: requested,
+    full_market_usable: requested.length === 2 && readyCount === 2,
+    results,
+    partial_errors: results.flatMap(result => result.errors.map(error => result.market + ":" + error)),
+  };
+}
+
 export function registerStableMarketTools(server: McpServer, env: Env) {
   server.registerTool("get_market_rankings", {
     description: "穩定版全市場排行：上市走 TWSE 官方，櫃買走 MOPSFIN 公司母表 + TWSE MIS；不依賴 Fugle 排行權限或 FinMind token。",
@@ -619,24 +667,8 @@ export function registerStableMarketTools(server: McpServer, env: Env) {
       top_n: z.number().int().min(1).max(100).optional().default(20),
     },
   }, async ({ markets, ranking, top_n }) => {
-    const universe = await loadStableMarketUniverse();
-    if (!universe.usable) throw new Error(`全市場資料未達完整門檻：TWSE=${universe.TWSE.normalized_count}, TPEx=${universe.TPEx.normalized_count}; ${[...universe.TWSE.errors, ...universe.TPEx.errors].join("; ")}`);
-    return {
-      content: [{ type: "text" as const, text: JSON.stringify({
-        source: "TWSE official + MOPSFIN/TWSE MIS",
-        version: STABLE_MARKET_TOOLS_VERSION,
-        source_contract: STABLE_MARKET_SOURCE_CONTRACT,
-        ranking,
-        retrieved_at: universe.retrieved_at,
-        results: markets.map((market) => ({
-          market,
-          provider: market === "TSE" ? universe.TWSE.provider : universe.TPEx.provider,
-          count: marketRows(universe, market).length,
-          data: rankingRows(marketRows(universe, market), ranking, top_n),
-        })),
-        partial_errors: [...universe.TWSE.errors, ...universe.TPEx.errors, ...universe.optional_metadata_errors],
-      }, null, 2) }],
-    };
+    const payload = await loadScopedMarketRankings(markets, ranking, top_n);
+    return { content: [{ type: "text" as const, text: JSON.stringify(payload, null, 2) }] };
   });
 
   server.registerTool("get_market_regime", {
