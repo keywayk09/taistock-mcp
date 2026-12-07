@@ -13,6 +13,7 @@ import { probeGitHubDataRead } from "./github-user-data";
 import { loadTpexCompanyMasterWithRetry } from "./tpex-company-master-recovery";
 import { resolveScopedMarketRankings } from "./scoped-market-ranking";
 import { inspectMarketSnapshotDate, taipeiSnapshotDate } from "./market-snapshot-date";
+import { loadTwseDatedMarket } from "./twse-dated-market-fallback";
 
 /**
  * Frozen full-market source contract.
@@ -77,6 +78,7 @@ type MarketSnapshot = {
   raw_count: number;
   normalized_count: number;
   errors: string[];
+  fallback_errors?: string[];
 };
 
 export type StableMarketUniverse = {
@@ -222,12 +224,12 @@ async function loadCompanyMaster(url: string, market: StableMarket) {
   return [...deduped.values()];
 }
 
-async function loadTwseOfficial(meta: Map<string, CompanyMeta>): Promise<MarketSnapshot> {
+async function loadTwseOpenApi(meta: Map<string, CompanyMeta>): Promise<MarketSnapshot> {
   try {
     const response = await fetchWithTimeout(TWSE_QUOTES_URL, {
       redirect: "manual",
       headers: { Accept: "application/json", "User-Agent": USER_AGENT },
-    });
+    }, 5_000);
     const text = await response.text();
     if (!response.ok) throw new Error(`TWSE OpenAPI HTTP ${response.status}: ${text.slice(0, 180)}`);
     const raw = rowsFromBody(JSON.parse(text));
@@ -271,6 +273,33 @@ async function loadTwseOfficial(meta: Map<string, CompanyMeta>): Promise<MarketS
   } catch (error) {
     return { market: "TWSE", provider: "UNAVAILABLE", rows: [], raw_count: 0, normalized_count: 0, errors: [errorText(error)] };
   }
+}
+
+// Only use the independently dated official daily table after the regular
+// session. Never guess the date, merge snapshots, or replace valid primary data.
+export async function selectTwseOfficialSnapshot(
+  primary: MarketSnapshot, meta: Map<string, CompanyMeta>, now = Date.now(),
+  loader = loadTwseDatedMarket,
+): Promise<MarketSnapshot> {
+  const date = taipeiSnapshotDate(now);
+  const clock = new Date(now + 8 * 3600000);
+  const dateQuality = inspectMarketSnapshotDate(primary.rows, date);
+  if (dateQuality.current_date_eligible || clock.getUTCHours() < 14 || clock.getUTCDay() === 0 || clock.getUTCDay() === 6) return primary;
+  // Do not lower the existing coverage contract when the primary is incomplete.
+  // For a valid stale baseline require >=98% of its ordinary-stock coverage.
+  if (primary.errors.length || primary.normalized_count < MIN_COVERAGE.TWSE || !dateQuality.historical_display_eligible) return primary;
+  try {
+    const minimum = Math.max(700, Math.ceil(primary.normalized_count * 0.98));
+    const rows = await loader(date, minimum, meta);
+    if (rows.length < minimum || !inspectMarketSnapshotDate(rows, date).current_date_eligible) throw Error("TWSE_MI_INDEX_FALLBACK_COVERAGE_OR_DATE");
+    return { market:"TWSE",provider:"TWSE_MI_INDEX_EXACT_DATE",rows,raw_count:rows.length,normalized_count:rows.length,errors:[] };
+  } catch (e) {
+    return {...primary,fallback_errors:[errorText(e)]};
+  }
+}
+
+async function loadTwseOfficial(meta: Map<string, CompanyMeta>): Promise<MarketSnapshot> {
+  return selectTwseOfficialSnapshot(await loadTwseOpenApi(meta), meta);
 }
 
 function chunked<T>(items: T[], size: number) {
