@@ -321,10 +321,19 @@ function singleLayer<T extends Row>(source: SourceResult<T>, market: TwChipResol
   };
 }
 
+type ChipLayer = "institutional" | "margin_short" | "securities_lending" | "sbl_short_sale";
+
+function unrequestedSource<T extends Row>(input: { source_id: string; source_name: string; market: "listed" | "otc" | "both"; as_of: string }): SourceResult<T> {
+  return { source_id: input.source_id, source_name: input.source_name, market: input.market,
+    status: "ERROR", requested_date: input.as_of, source_date: null, source_date_verified: false,
+    completeness: "FULL_OFFICIAL_DATASET", rows: [], error: "NOT_REQUESTED", retrieved_at: new Date().toISOString() };
+}
+
 export async function getTwChipOnDemandSnapshot(input: {
   symbol: string;
   as_of?: string;
   fetcher?: FetchLike;
+  only_layer?: ChipLayer;
 }) {
   const symbol = String(input.symbol ?? "").trim();
   if (!/^\d{4,6}$/.test(symbol)) throw new Error("invalid_taiwan_symbol");
@@ -333,8 +342,14 @@ export async function getTwChipOnDemandSnapshot(input: {
   const fetcher = input.fetcher ?? fetch;
   const compact = compactDate(asOf);
 
+  function loadSelected<T extends Row>(layer: ChipLayer, args: Parameters<typeof loadSource<T>>[0]) {
+    return !input.only_layer || input.only_layer === layer
+      ? loadSource<T>(args)
+      : Promise.resolve(unrequestedSource<T>(args));
+  }
+
   const [instListed, instOtc, marginListed, marginOtc, lending, sblListed, sblOtc] = await Promise.all([
-    loadSource<InstitutionalRow>({
+    loadSelected<InstitutionalRow>("institutional", {
       source_id: "twse_institutional_t86",
       source_name: "TWSE_T86",
       market: "listed",
@@ -344,7 +359,7 @@ export async function getTwChipOnDemandSnapshot(input: {
       fetcher,
       parser: normalizeTwseInstitutional,
     }),
-    loadSource<InstitutionalRow>({
+    loadSelected<InstitutionalRow>("institutional", {
       source_id: "tpex_institutional_daily",
       source_name: "TPEX_3INSTI_DAILY_TRADING",
       market: "otc",
@@ -355,7 +370,7 @@ export async function getTwChipOnDemandSnapshot(input: {
       parser: normalizeTpexInstitutional,
       exactReader: () => getTpexInstitutionalPayload(asOf, fetcher),
     }),
-    loadSource<MarginRow>({
+    loadSelected<MarginRow>("margin_short", {
       source_id: "twse_margin_short_mi_margn",
       source_name: "TWSE_MI_MARGN",
       market: "listed",
@@ -365,7 +380,7 @@ export async function getTwChipOnDemandSnapshot(input: {
       fetcher,
       parser: normalizeTwseMiMargnOfficial,
     }),
-    loadSource<MarginRow>({
+    loadSelected<MarginRow>("margin_short", {
       source_id: "tpex_margin_short_balance",
       source_name: "TPEX_MAINBOARD_MARGIN_BALANCE",
       market: "otc",
@@ -376,7 +391,7 @@ export async function getTwChipOnDemandSnapshot(input: {
       parser: normalizeTpexMargin,
       exactReader: () => getTpexMarginPayload(asOf, fetcher),
     }),
-    loadSource<SecuritiesLendingRow>({
+    loadSelected<SecuritiesLendingRow>("securities_lending", {
       source_id: "twse_securities_lending_twt72u",
       source_name: "TWSE_TWT72U",
       market: "both",
@@ -386,7 +401,7 @@ export async function getTwChipOnDemandSnapshot(input: {
       fetcher,
       parser: normalizeTwseSecuritiesLending,
     }),
-    loadSource<SblShortSaleRow>({
+    loadSelected<SblShortSaleRow>("sbl_short_sale", {
       source_id: "twse_sbl_short_sale_twt93u",
       source_name: "TWSE_TWT93U",
       market: "listed",
@@ -396,7 +411,9 @@ export async function getTwChipOnDemandSnapshot(input: {
       fetcher,
       parser: normalizeTwseSblShortSale,
     }),
-    loadTpexSbl({ as_of: asOf, symbol, fetcher }),
+    !input.only_layer || input.only_layer === "sbl_short_sale"
+      ? loadTpexSbl({ as_of: asOf, symbol, fetcher })
+      : Promise.resolve(unrequestedSource<SblShortSaleRow>({ source_id: "tpex_sbl_short_sale", source_name: "TPEX_MARGIN_SBL+TPEX_SHORT_SELL", market: "otc", as_of: asOf })),
   ]);
 
   const allSources: Array<SourceResult<Row>> = [instListed, instOtc, marginListed, marginOtc, lending, sblListed, sblOtc];
@@ -411,7 +428,7 @@ export async function getTwChipOnDemandSnapshot(input: {
     securities_lending: securitiesLending,
     sbl_short_sale: sblShortSale,
   };
-  const layerStatuses = Object.values(layers).map((layer) => layer.status);
+  const layerStatuses = input.only_layer ? [layers[input.only_layer].status] : Object.values(layers).map((layer) => layer.status);
   const readyCount = layerStatuses.filter((status) => status === "READY" || status === "READY_EMPTY").length;
   const pendingCount = layerStatuses.filter((status) => status === "PENDING").length;
   const overallStatus = readyCount === layerStatuses.length
@@ -437,7 +454,8 @@ export async function getTwChipOnDemandSnapshot(input: {
     previous_day_substitution: false,
     cache_policy: "EPHEMERAL_MEMORY_5_MINUTES_PER_WORKER_ISOLATE",
     layers,
-    source_health: allSources.map((source) => ({
+    requested_layers: input.only_layer ? [input.only_layer] : Object.keys(layers),
+    source_health: allSources.filter(source => source.error !== "NOT_REQUESTED").map((source) => ({
       source_id: source.source_id,
       source_name: source.source_name,
       market: source.market,
