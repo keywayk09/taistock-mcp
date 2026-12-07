@@ -7,6 +7,7 @@ import {
 import { getTwBrokerRankedOnDemand, TW_BROKER_RANKED_ON_DEMAND_VERSION } from "./tw-broker-ranked-on-demand.ts";
 import { getTwChipOnDemandSnapshot, TW_CHIP_ON_DEMAND_VERSION } from "./tw-chip-on-demand.ts";
 import type { MarginRow } from "./tw-market-data.ts";
+import { boundedOptionalRead } from "./bounded-optional-read.ts";
 import { getTwWarrantActivityOnDemand, TW_WARRANT_ACTIVITY_ON_DEMAND_VERSION } from "./tw-warrant-activity-on-demand.ts";
 
 export { MARKET_DATA_PUBLISHED_MAX_CALENDAR_DAYS, type PublishedGatewayInput };
@@ -79,9 +80,16 @@ export async function getTwMarketChipSummaryOnDemand(env: Env, input: PublishedG
   const requestedAsOf = input.as_of ?? taipeiToday();
   const [onDemand, brokerRanked, warrantActivity, legacy] = await Promise.all([
     getTwChipOnDemandSnapshot({ symbol: input.symbol, as_of: requestedAsOf }),
-    getTwBrokerRankedOnDemand({ symbol: input.symbol, as_of: requestedAsOf }),
-    getTwWarrantActivityOnDemand({ symbol: input.symbol, as_of: requestedAsOf }),
-    getLegacyPublishedSummary(env, input),
+    boundedOptionalRead(() => getTwBrokerRankedOnDemand({ symbol: input.symbol, as_of: requestedAsOf }), 8_000,
+      error => ({ ok: false, status: "ERROR", symbol: input.symbol, requested_as_of: requestedAsOf,
+        source_date: null, source_date_verified: false, source_window_verified: false, source_range_verified: false,
+        completeness: "UNKNOWN", persistence: "NONE", buys: [], sells: [], error })),
+    boundedOptionalRead(() => getTwWarrantActivityOnDemand({ symbol: input.symbol, as_of: requestedAsOf }), 8_000,
+      error => ({ ok: false, status: "ERROR", symbol: input.symbol, requested_as_of: requestedAsOf,
+        completeness: "UNKNOWN", persistence: "NONE", directionality: "NOT_AVAILABLE_FROM_TURNOVER_ONLY",
+        summary: null, rows: [], source_health: null, error })),
+    boundedOptionalRead(() => getLegacyPublishedSummary(env, input), 8_000,
+      reason => ({ ok: false, status: "UNAVAILABLE", data_as_of: null, layers: {}, reason })),
   ]);
 
   const currentUsable = onDemand.status === "READY" || onDemand.status === "DEGRADED";
@@ -114,8 +122,9 @@ export async function getTwMarketChipSummaryOnDemand(env: Env, input: PublishedG
     read_strategy: "OFFICIAL_EXACT_DATE_ON_DEMAND_FIRST; WARRANT_ACTIVITY_OFFICIAL_NON_DIRECTIONAL; BROKER_RANKED_FAIL_SOFT; LEGACY_GITHUB_HISTORY_CONTEXT_ONLY",
     symbol: input.symbol,
     requested_as_of: onDemand.requested_as_of,
-    data_as_of: currentUsable ? onDemand.requested_as_of : (legacyRecord.data_as_of ?? null),
-    status: currentUsable ? onDemand.status : (legacyRecord.status ?? "UNAVAILABLE"),
+    data_as_of: currentUsable ? onDemand.requested_as_of : null,
+    status: onDemand.status,
+    history_available: legacyRecord.ok === true,
     preferred_current_evidence: "on_demand_current",
     on_demand_current: onDemand,
     warrant_activity: warrantActivity,
