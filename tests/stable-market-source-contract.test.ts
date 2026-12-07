@@ -145,3 +145,32 @@ assert.equal(inspectMarketSnapshotDate([{last_updated:"1151208"}],"2026-12-07").
   assert.equal(slow.status,"UNAVAILABLE");assert.match(slow.results[0].errors[0],/DEADLINE_EXCEEDED/);
 }
 console.log("Market date identity and ranking response deadline: PASS");
+
+
+import { parseTwseDatedMarket, loadTwseDatedMarket } from "../src/v6/twse-dated-market-fallback.ts";
+{
+  const day="2026-12-07";
+  const fields=["證券代號","證券名稱","成交股數","成交金額","開盤價","最高價","最低價","收盤價","漲跌(+/-)","漲跌價差"];
+  const row=["2330","台積電","10,000","1,010,000","100","103","99","101","<p style='color:red'>+</p>","1.00"];
+  const body={stat:"OK",date:"20261207",tables:[{fields,data:[row]}]};
+  const parsed=parseTwseDatedMarket(body,day,1,new Map());
+  assert.equal(parsed[0].trade_volume,10000);
+  assert.equal(parsed[0].trade_value,1010000);
+  assert.equal(parsed[0].change_percent,1);
+  assert.equal(parsed[0].last_updated,day);
+  assert.equal(parsed[0].source,"TWSE_MI_INDEX");
+  assert.throws(()=>parseTwseDatedMarket({...body,date:"20261204"},day,1,new Map()),/DATE_OR_STATUS/);
+  assert.throws(()=>parseTwseDatedMarket(body,day,2,new Map()),/COVERAGE/);
+  assert.throws(()=>parseTwseDatedMarket({...body,tables:[{fields,data:[row,row]}]},day,1,new Map()),/DUPLICATE/);
+  assert.throws(()=>parseTwseDatedMarket({...body,tables:[{fields,data:[row],date:"20261204"}]},day,1,new Map()),/TABLE_DATE/);
+  const down=[...row];down[8]="<span>-</span>";down[9]="1";
+  assert.equal(parseTwseDatedMarket({...body,tables:[{fields,data:[down]}]},day,1,new Map())[0].previous_close,102);
+  const bad=[...row];bad[6]="102";
+  assert.throws(()=>parseTwseDatedMarket({...body,tables:[{fields,data:[bad]}]},day,1,new Map()),/COVERAGE/);
+  const fetcher=async(url:RequestInfo|URL,init?:RequestInit)=>{assert.match(String(url),/date=20261207/);assert.equal(init?.redirect,"manual");assert.ok(init?.signal);return new Response(JSON.stringify(body),{status:200});};
+  assert.equal((await loadTwseDatedMarket(day,1,new Map(),fetcher as typeof fetch))[0].symbol,"2330");
+  await assert.rejects(loadTwseDatedMarket(day,1,new Map(),(async()=>new Response("",{status:302})) as typeof fetch),/HTTP_302/);
+}
+assert.match(stable,/selectTwseOfficialSnapshot\(await loadTwseOpenApi\(meta\), meta\)/);
+assert.match(stable,/Math\.ceil\(primary\.normalized_count \* 0\.98\)/);
+console.log("TWSE dated official fallback parser and stale-date rejection: PASS");
