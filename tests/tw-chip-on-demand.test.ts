@@ -137,3 +137,33 @@ resetTwChipOnDemandCacheForTests();
   assert.equal(result.source_health.find(s=>s.source_id==="tpex_institutional_daily")?.status,"ERROR");
 }
 console.log("TPEx exact-date failover, cache isolation and cross-market failure containment: PASS");
+
+
+import { boundedOptionalRead } from "../src/v6/bounded-optional-read.ts";
+{
+  const optional = await Promise.all([
+    boundedOptionalRead(async () => 123, 50, reason => reason),
+    boundedOptionalRead(async () => { throw new Error("archive failed"); }, 50, reason => reason),
+    boundedOptionalRead(() => new Promise<never>(()=>{}), 5, reason => reason),
+  ]);
+  assert.equal(optional[0],123);
+  assert.match(String(optional[1]),/OPTIONAL_READ_FAILED:archive failed/);
+  assert.equal(optional[2],"OPTIONAL_READ_DEADLINE_EXCEEDED");
+}
+resetTwChipOnDemandCacheForTests();
+{
+  const calls:string[]=[];
+  const mock=makeFetcher();
+  const fetcher:typeof fetch=async(input,init)=>{
+    const url=String(input); calls.push(url);
+    if (!url.includes("/fund/T86") && !url.includes("tpex_3insti_daily_trading")) throw new Error("unrelated layer must not be called");
+    return mock.fetcher(input,init);
+  };
+  const r=await getTwChipOnDemandSnapshot({symbol:"2330",as_of:date,fetcher,only_layer:"institutional"});
+  assert.equal(r.layers.institutional.status,"READY");
+  assert.equal(r.status,"READY");
+  assert.equal(calls.length,2);
+  assert.deepEqual(r.requested_layers,["institutional"]);
+  assert.equal(r.source_health.length,2);
+}
+console.log("Optional read deadlines and focused institutional query isolation: PASS");
