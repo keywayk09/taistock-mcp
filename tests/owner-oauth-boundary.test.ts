@@ -70,6 +70,65 @@ function authorizeUrl(resource: string, clientId = CLIENT_ID) {
   assert.deepEqual(body.scopes_supported, ["owner:full"]);
 }
 
+// OWNER_CHALLENGE_DISCOVERY_V1: correct discovery on the actual HTTP challenge,
+// not merely when clients independently request protected-resource metadata.
+{
+  for (const pathname of ["/my-mcp", "/mcp"]) {
+    for (const bearer of [false, true]) {
+      const wrapper = createFamilyOAuthPublicClientCompatWrapper({
+        async fetch() {
+          return new Response("denied", {
+            status: 401,
+            headers: { "www-authenticate": `Bearer resource_metadata="${ORIGIN}/.well-known/oauth-protected-resource", scope="family:read"` },
+          });
+        },
+      });
+      const request = new Request(`${ORIGIN}${pathname}`, {
+        method: "POST",
+        headers: bearer ? { authorization: "Bearer expired-test-token" } : {},
+      });
+      const response = await wrapper.fetch(request, env, ctx);
+      assert.equal(response.status, 401);
+      assert.equal(await response.text(), "denied");
+      assert.equal(response.headers.get("www-authenticate"),
+        `Bearer resource_metadata="${ORIGIN}/.well-known/oauth-protected-resource${pathname}", scope="owner:full"${bearer ? ', error="invalid_token"' : ''}`);
+      assert.equal(response.headers.get("cache-control"), "no-store");
+      const metadata = await wrapper.fetch(
+        new Request(`${ORIGIN}/.well-known/oauth-protected-resource${pathname}`), env, ctx);
+      assert.deepEqual((await metadata.json() as { authorization_servers: string[] }).authorization_servers, [OWNER_AUTHORIZATION_SERVER]);
+    }
+  }
+}
+{
+  const wrapper = createFamilyOAuthPublicClientCompatWrapper({
+    async fetch() { return Response.json({ error: "insufficient_owner_scope" }, { status: 403 }); },
+  });
+  const response = await wrapper.fetch(new Request(`${ORIGIN}/my-mcp`), env, ctx);
+  assert.equal(response.status, 403);
+  assert.deepEqual(await response.json(), { error: "insufficient_owner_scope" });
+  assert.match(response.headers.get("www-authenticate") || "", /scope="owner:full", error="insufficient_scope"/);
+}
+{
+  const original = 'Bearer scope="family:read"';
+  const wrapper = createFamilyOAuthPublicClientCompatWrapper({
+    async fetch() {
+      return new Response("family", { status: 401, headers: { "www-authenticate": original } });
+    },
+  });
+  const response = await wrapper.fetch(new Request(`${ORIGIN}/family-mcp`), env, ctx);
+  assert.equal(response.headers.get("www-authenticate"), original);
+  assert.equal(await response.text(), "family");
+}
+for (const status of [200, 403, 429, 500]) {
+  const wrapper = createFamilyOAuthPublicClientCompatWrapper({
+    async fetch() { return Response.json({ error: "unrelated" }, { status }); },
+  });
+  const response = await wrapper.fetch(new Request(`${ORIGIN}/my-mcp`), env, ctx);
+  assert.equal(response.status, status);
+  assert.equal(response.headers.get("www-authenticate"), null);
+  assert.deepEqual(await response.json(), { error: "unrelated" });
+}
+
 // A trusted ChatGPT Owner authorize request must reach the inner role-aware
 // OAuth handler unchanged. The public adapter may not rewrite it to Family.
 {
