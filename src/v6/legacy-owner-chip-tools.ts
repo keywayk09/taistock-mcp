@@ -266,6 +266,7 @@ export function registerLegacyOwnerChipTools(server: McpServer, env: Env) {
       query: `${symbol} 融資融券 借券賣出 借券餘額 1日 5日 10日 20日 60日`,
       as_of: requestedAsOf,
       as_of_explicit: false,
+      market_hint: market === "auto" ? undefined : market,
     });
     const resolvedAsOf = credit.resolved_as_of ?? requestedAsOf;
     const window = Math.max(30, Math.min(180, days * 3));
