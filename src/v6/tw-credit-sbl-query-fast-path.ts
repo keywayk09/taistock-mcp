@@ -13,6 +13,7 @@ import {
 } from "./tw-market-data.ts";
 import { normalizeTwseMiMargnOfficial } from "./twse-mi-margin-official.ts";
 import { resolveTwseTradingWindowStart } from "./twse-trading-calendar-on-demand.ts";
+import { getTpexMarginPayload, getTpexSblPayload } from "./tpex-cloudflare-transport.ts";
 
 export const TW_CREDIT_SBL_QUERY_FAST_PATH_VERSION = "tw-credit-sbl-query-fast-path/v1.0.0";
 export type CreditSblWindowDays = 1 | 5 | 10 | 20 | 60;
@@ -128,12 +129,15 @@ function sourceDate(body: unknown) {
   return null;
 }
 
-async function fetchJsonCached(url: string, fetcher: typeof fetch) {
+async function fetchJsonCached(url: string, fetcher: typeof fetch, exactReader?: () => Promise<unknown>) {
   const now = Date.now();
   const cached = rawCache.get(url);
   if (cached && cached.expires_at > now) return cached.promise;
   const promise = (async () => {
+    if (exactReader) return exactReader();
     const response = await fetcher(url, {
+      redirect: "manual",
+      signal: AbortSignal.timeout(5000),
       headers: {
         Accept: "application/json,text/plain,*/*",
         "User-Agent": "Diamond-Credit-SBL-FastPath/1.0",
@@ -186,14 +190,24 @@ function layerFromBody<T>(input: {
   }
 }
 
+function failedLayer<T>(source: string, error: unknown): CurrentLayer<T> {
+  return { status: "ERROR", row: null, source, source_date: null, source_date_verified: false, error: error instanceof Error ? error.message : String(error) };
+}
+
+async function containLayer<T>(source: string, loader: () => Promise<CurrentLayer<T>>): Promise<CurrentLayer<T>> {
+  try { return await loader(); } catch (error) { return failedLayer<T>(source, error); }
+}
+
 async function fetchListedMargin(symbol: string, asOf: string, fetcher: typeof fetch): Promise<CurrentLayer<MarginRow>> {
   const body = await fetchJsonCached(`https://www.twse.com.tw/rwd/zh/marginTrading/MI_MARGN?date=${asOf.replaceAll("-", "")}&selectType=ALL&response=json`, fetcher);
   return layerFromBody({ body, symbol, as_of: asOf, source: "TWSE_MI_MARGN", parser: normalizeTwseMiMargnOfficial, symbolOf: (row) => row.symbol, dateOf: (row) => row.trade_date });
 }
 
 async function fetchOtcMargin(symbol: string, asOf: string, fetcher: typeof fetch): Promise<CurrentLayer<MarginRow>> {
-  const body = await fetchJsonCached("https://www.tpex.org.tw/openapi/v1/tpex_mainboard_margin_balance", fetcher);
-  return layerFromBody({ body, symbol, as_of: asOf, source: "TPEX_MAINBOARD_MARGIN_BALANCE", parser: normalizeTpexMargin, symbolOf: (row) => row.symbol, dateOf: (row) => row.trade_date });
+  return containLayer<MarginRow>("TPEX_MAINBOARD_MARGIN_BALANCE", async () => {
+    const body = await fetchJsonCached(`tpex-margin-exact|${asOf}`, fetcher, () => getTpexMarginPayload(asOf, fetcher));
+    return layerFromBody({ body, symbol, as_of: asOf, source: "TPEX_MAINBOARD_MARGIN_BALANCE", parser: normalizeTpexMargin, symbolOf: (row) => row.symbol, dateOf: (row) => row.trade_date });
+  });
 }
 
 async function fetchListedSbl(symbol: string, asOf: string, fetcher: typeof fetch): Promise<CurrentLayer<SblShortSaleRow>> {
@@ -203,16 +217,10 @@ async function fetchListedSbl(symbol: string, asOf: string, fetcher: typeof fetc
 
 async function fetchOtcSbl(symbol: string, asOf: string, fetcher: typeof fetch): Promise<CurrentLayer<SblShortSaleRow>> {
   try {
-    const [balanceBody, volumeBody] = await Promise.all([
-      fetchJsonCached("https://www.tpex.org.tw/openapi/v1/tpex_margin_sbl", fetcher),
-      fetchJsonCached("https://www.tpex.org.tw/openapi/v1/tpex_short_sell", fetcher),
-    ]);
-    const balanceDate = sourceDate(balanceBody);
-    const volumeDate = sourceDate(volumeBody);
-    if (!balanceDate) return { status: "ERROR", row: null, source: "TPEX_MARGIN_SBL+TPEX_SHORT_SELL", source_date: null, source_date_verified: false, error: "source_date_missing" };
-    if (balanceDate !== asOf || (volumeDate && volumeDate !== asOf)) {
-      return { status: "PENDING", row: null, source: "TPEX_MARGIN_SBL+TPEX_SHORT_SELL", source_date: balanceDate, source_date_verified: false, error: `source_date_mismatch:${balanceDate}${volumeDate ? `/${volumeDate}` : ""}` };
-    }
+    const { balance: balanceBody, volume: volumeBody } = await fetchJsonCached(
+      `tpex-sbl-exact|${asOf}`, fetcher, () => getTpexSblPayload(asOf, fetcher),
+    ) as Awaited<ReturnType<typeof getTpexSblPayload>>;
+    const balanceDate = asOf;
     const row = normalizeTpexSblShortSale(balanceBody, volumeBody, asOf).find((item) => item.symbol === symbol && item.trade_date === asOf) ?? null;
     return { status: row ? "READY" : "READY_EMPTY", row, source: "TPEX_MARGIN_SBL+TPEX_SHORT_SELL", source_date: balanceDate, source_date_verified: true, error: null };
   } catch (error) {
@@ -360,13 +368,14 @@ function requestedLayers(query: string) {
 async function resolveAsOf(input: {
   as_of: string;
   explicit: boolean;
+  implicit_candidate_date?: string;
   resolveWindow: WindowResolver;
 }) {
   if (input.explicit) {
     const exact = await input.resolveWindow({ as_of: input.as_of, trading_days: 1 });
     return { resolved: exact.end_date, mode: "EXPLICIT_EXACT_TRADING_DAY" as const };
   }
-  let candidate = input.as_of;
+  let candidate = input.implicit_candidate_date ?? input.as_of;
   for (let guard = 0; guard < 14; guard += 1) {
     try {
       const exact = await input.resolveWindow({ as_of: candidate, trading_days: 1 });
@@ -386,12 +395,14 @@ export async function runFamilyCreditSblQueryFastPath(
     query: string;
     as_of: string;
     as_of_explicit?: boolean;
+    implicit_candidate_date?: string;
   },
   deps: FastPathDeps = {},
 ) {
   const symbol = String(input.symbol ?? "").trim();
   if (!/^\d{4,6}$/.test(symbol)) throw new Error("invalid_taiwan_symbol");
   if (!/^\d{4}-\d{2}-\d{2}$/.test(input.as_of)) throw new Error("invalid_as_of_date");
+  if (input.implicit_candidate_date && (input.implicit_candidate_date !== input.as_of && input.implicit_candidate_date !== shiftDays(input.as_of, -1))) throw new Error("invalid_implicit_candidate_date");
   const baseFetcher = deps.fetcher ?? fetch;
   let externalRequestCount = 0;
   const countedFetcher: typeof fetch = async (...args) => {
@@ -401,7 +412,7 @@ export async function runFamilyCreditSblQueryFastPath(
   const resolveWindow: WindowResolver = deps.window_resolver ?? ((value) => resolveTwseTradingWindowStart({ ...value, fetcher: countedFetcher }));
   let asOfResolution: Awaited<ReturnType<typeof resolveAsOf>>;
   try {
-    asOfResolution = await resolveAsOf({ as_of: input.as_of, explicit: input.as_of_explicit === true, resolveWindow });
+    asOfResolution = await resolveAsOf({ as_of: input.as_of, explicit: input.as_of_explicit === true, implicit_candidate_date: input.implicit_candidate_date, resolveWindow });
   } catch (error) {
     return {
       ok: false,
@@ -417,6 +428,14 @@ export async function runFamilyCreditSblQueryFastPath(
   }
 
   const resolvedAsOf = asOfResolution.resolved;
+  // Preserve native TPEx transport circuit breaker. Injected tests retain request counting.
+  const tpexFetcher = deps.fetcher ? countedFetcher : fetch;
+  let tpexGatewayCalls = 0;
+  const otcMargin = () => { tpexGatewayCalls++; return fetchOtcMargin(symbol, resolvedAsOf, tpexFetcher); };
+  const otcSbl = () => { tpexGatewayCalls++; return fetchOtcSbl(symbol, resolvedAsOf, tpexFetcher); };
+  const listedMargin = () => containLayer<MarginRow>("TWSE_MI_MARGN", () => fetchListedMargin(symbol, resolvedAsOf, countedFetcher));
+  const listedSbl = () => containLayer<SblShortSaleRow>("TWSE_TWT93U", () => fetchListedSbl(symbol, resolvedAsOf, countedFetcher));
+  const lending = () => containLayer<SecuritiesLendingRow>("TWSE_TWT72U", () => fetchLending(symbol, resolvedAsOf, countedFetcher));
   const windows = extractWindows(input.query);
   const windowDefs = await Promise.all(windows.map(async (days) => {
     const range = await resolveWindow({ as_of: resolvedAsOf, trading_days: days });
@@ -437,39 +456,39 @@ export async function runFamilyCreditSblQueryFastPath(
 
   if (!market) {
     if (wants.margin) {
-      marginCurrent = await fetchListedMargin(symbol, resolvedAsOf, countedFetcher);
+      marginCurrent = await listedMargin();
       if (marginCurrent.row) market = "listed";
       else {
-        const otc = await fetchOtcMargin(symbol, resolvedAsOf, countedFetcher);
+        const otc = await otcMargin();
         if (otc.row) market = "otc";
         if (!marginCurrent.row) marginCurrent = otc;
       }
     } else if (wants.sbl) {
-      sblCurrent = await fetchListedSbl(symbol, resolvedAsOf, countedFetcher);
+      sblCurrent = await listedSbl();
       if (sblCurrent.row) market = "listed";
       else {
-        const otc = await fetchOtcSbl(symbol, resolvedAsOf, countedFetcher);
+        const otc = await otcSbl();
         if (otc.row) market = "otc";
         if (!sblCurrent.row) sblCurrent = otc;
       }
     } else if (wants.lending) {
-      lendingCurrent = await fetchLending(symbol, resolvedAsOf, countedFetcher);
+      lendingCurrent = await lending();
       if (lendingCurrent.row) market = lendingCurrent.row.market;
     }
   }
 
   if (wants.margin && !exactMargin && !marginCurrent) {
     marginCurrent = market === "otc"
-      ? await fetchOtcMargin(symbol, resolvedAsOf, countedFetcher)
-      : await fetchListedMargin(symbol, resolvedAsOf, countedFetcher);
+      ? await otcMargin()
+      : await listedMargin();
   }
   if (wants.sbl && !exactSbl && !sblCurrent) {
     sblCurrent = market === "otc"
-      ? await fetchOtcSbl(symbol, resolvedAsOf, countedFetcher)
-      : await fetchListedSbl(symbol, resolvedAsOf, countedFetcher);
+      ? await otcSbl()
+      : await listedSbl();
   }
   if (wants.lending && !exactLending && !lendingCurrent) {
-    lendingCurrent = await fetchLending(symbol, resolvedAsOf, countedFetcher);
+    lendingCurrent = await lending();
   }
 
   const marginRows = uniqueByDate([...history.margin, ...(marginCurrent?.row ? [marginCurrent.row] : [])]);
@@ -505,26 +524,29 @@ export async function runFamilyCreditSblQueryFastPath(
     status,
     layers: {
       margin_short: wants.margin ? {
-        latest: marginRows.at(-1) ?? null,
+        latest: exactRow(marginRows, resolvedAsOf),
         rows: marginRows.slice(-60),
         windows: marginWindows,
         current_source: exactMargin ? "OFFICIAL_GITHUB_ARCHIVE_EXACT_DATE" : marginCurrent?.source ?? null,
         current_status: exactMargin ? "READY" : marginCurrent?.status ?? "UNAVAILABLE",
+        current_error: exactMargin ? null : marginCurrent?.error ?? null,
       } : null,
       sbl_short_sale: wants.sbl ? {
-        latest: sblRows.at(-1) ?? null,
+        latest: exactRow(sblRows, resolvedAsOf),
         rows: sblRows.slice(-60),
         windows: sblWindows,
         current_source: exactSbl ? "OFFICIAL_GITHUB_ARCHIVE_EXACT_DATE" : sblCurrent?.source ?? null,
         current_status: exactSbl ? "READY" : sblCurrent?.status ?? "UNAVAILABLE",
+        current_error: exactSbl ? null : sblCurrent?.error ?? null,
         semantics: "借券賣出餘額是已借券賣出且尚未回補的部位；借券成交/借券餘額本身不等同放空。",
       } : null,
       securities_lending: wants.lending ? {
-        latest: lendingRows.at(-1) ?? null,
+        latest: exactRow(lendingRows, resolvedAsOf),
         rows: lendingRows.slice(-60),
         windows: lendingWindows,
         current_source: exactLending ? "OFFICIAL_GITHUB_ARCHIVE_EXACT_DATE" : lendingCurrent?.source ?? null,
         current_status: exactLending ? "READY" : lendingCurrent?.status ?? "UNAVAILABLE",
+        current_error: exactLending ? null : lendingCurrent?.error ?? null,
       } : null,
     },
     history_context: {
@@ -540,6 +562,8 @@ export async function runFamilyCreditSblQueryFastPath(
     },
     diagnostics: {
       current_market_provider_http_requests: externalRequestCount,
+      current_market_provider_http_requests_scope: deps.fetcher || !tpexGatewayCalls ? "COUNTED_FETCHER" : "LOWER_BOUND_EXCLUDES_NATIVE_TPEX_GATEWAY",
+      tpex_exact_date_gateway_calls: tpexGatewayCalls,
       full_chip_snapshot_used: false,
       heavy_family_analysis_used: false,
       ohlc_fetch: false,

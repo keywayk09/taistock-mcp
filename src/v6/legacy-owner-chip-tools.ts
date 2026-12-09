@@ -260,20 +260,25 @@ export function registerLegacyOwnerChipTools(server: McpServer, env: Env) {
     },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   }, async ({ symbol, market, days }) => {
+    const now = new Date();
     const requestedAsOf = taipeiToday();
+    const localHour = Number(new Intl.DateTimeFormat("en-GB", {timeZone:"Asia/Taipei",hour:"2-digit",hourCycle:"h23"}).format(now));
+    // Daily chip datasets are not a completed session before the existing 17:00 relay cutoff.
+    const implicitCandidate = localHour < 17 ? new Date(Date.parse(requestedAsOf + "T00:00:00Z") - 86_400_000).toISOString().slice(0,10) : requestedAsOf;
     const credit = await runFamilyCreditSblQueryFastPath(env, {
       symbol,
       query: `${symbol} 融資融券 借券賣出 借券餘額 1日 5日 10日 20日 60日`,
       as_of: requestedAsOf,
       as_of_explicit: false,
+      implicit_candidate_date: implicitCandidate,
     });
     const resolvedAsOf = credit.resolved_as_of ?? requestedAsOf;
     const window = Math.max(30, Math.min(180, days * 3));
-    const history = await getTwMarketChipSummaryPublished(env, {
+    const history = await boundedOptionalRead(() => getTwMarketChipSummaryPublished(env, {
       symbol,
       as_of: resolvedAsOf,
       calendar_days: window,
-    }) as Record<string, any>;
+    }), 8_000, reason => ({ok:false,status:"UNAVAILABLE",data_as_of:null,layers:{},reason})) as Record<string, any>;
     const marginLayer = credit.layers?.margin_short ?? null;
     const lendingLayer = credit.layers?.securities_lending ?? null;
     const sblLayer = credit.layers?.sbl_short_sale ?? null;
@@ -291,6 +296,7 @@ export function registerLegacyOwnerChipTools(server: McpServer, env: Env) {
       requested_as_of: requestedAsOf,
       resolved_as_of: resolvedAsOf,
       as_of_resolution: credit.as_of_resolution ?? null,
+      implicit_completed_session_candidate: implicitCandidate,
       explicit_historical_date_supported: false,
       explicit_date_tools: {
         margin_short: "get_margin(end_date)",
