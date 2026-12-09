@@ -345,3 +345,49 @@ assert.match(stable, /import \{ aggregateMarket, regimeFromAggregate \} from "\.
   assert.equal(JSON.parse(JSON.stringify(aggregate([1,2]))).advance_decline_ratio,null);
 }
 console.log("Market breadth median and zero-decliner regime boundary: PASS");
+
+
+import { selectTwseOfficialSnapshot, type StableSnapshotRow } from "../src/v6/stable-market-tools.ts";
+{
+  const rowsFor=(day:string,n=1083):StableSnapshotRow[]=>Array.from({length:n},(_,i)=>({market:"TWSE",symbol:String(1000+i),name:"Fixture",sector:"",open:10,high:11,low:9,close:10,previous_close:9,change:1,change_percent:11.11,trade_volume:1000,trade_value:10000,last_updated:day,source:"fixture",trade_value_basis:"official"}));
+  const primary=(day:string,n=1083)=>({market:"TWSE" as const,provider:"TWSE_OPENAPI_STOCK_DAY_ALL",rows:rowsFor(day,n),raw_count:n,normalized_count:n,errors:[] as string[]});
+  const cases=[
+    {clock:"2026-12-10T01:23:48+08:00",source:"2026-12-08",target:"2026-12-09"},
+    {clock:"2026-12-10T09:30:00+08:00",source:"2026-12-08",target:"2026-12-09"},
+    {clock:"2026-12-10T13:59:59+08:00",source:"2026-12-09",target:null},
+    {clock:"2026-12-10T14:00:00+08:00",source:"2026-12-09",target:"2026-12-10"},
+    {clock:"2026-12-10T14:00:00+08:00",source:"2026-12-10",target:null},
+    {clock:"2026-12-12T10:00:00+08:00",source:"2026-12-10",target:"2026-12-11"},
+    {clock:"2026-12-13T18:00:00+08:00",source:"2026-12-11",target:null},
+    {clock:"2026-12-14T09:00:00+08:00",source:"2026-12-10",target:"2026-12-11"},
+  ];
+  for(const c of cases){
+    const calls:string[]=[];
+    const p=primary(c.source);
+    const result=await selectTwseOfficialSnapshot(p,new Map(),Date.parse(c.clock),async(day,minimum)=>{
+      calls.push(day);assert.equal(minimum,1062);return rowsFor(day,1083);
+    });
+    assert.deepEqual(calls,c.target?[c.target]:[],c.clock);
+    assert.equal(result.rows[0].last_updated,c.target??c.source);
+    if(c.target)assert.equal(result.provider,"TWSE_MI_INDEX_EXACT_DATE");
+    else assert.equal(result,p);
+  }
+  const p=primary("2026-12-08"),now=Date.parse("2026-12-10T01:23:48+08:00");
+  const improved=await selectTwseOfficialSnapshot(p,new Map(),now,async(day)=>rowsFor(day));
+  const ranked=await resolveScopedMarketRankings(["TSE"],{TWSE:400,TPEx:250},async()=>improved,rows=>rows.slice(0,3),"2026-12-10");
+  assert.equal(ranked.status,"HISTORICAL_ONLY");
+  assert.equal(ranked.results[0].source_date,"2026-12-09");
+  assert.equal(ranked.results[0].data,null);
+  assert.equal(ranked.results[0].decision_eligible,false);
+  for(const loader of [
+    async()=>rowsFor("2026-12-08"),
+    async()=>rowsFor("2026-12-09",1061),
+    async()=>{throw Error("HOLIDAY_OR_TRANSPORT_UNAVAILABLE");},
+  ]){
+    const result=await selectTwseOfficialSnapshot(p,new Map(),now,loader);
+    assert.equal(result.provider,p.provider);assert.equal(result.rows,p.rows);assert.ok(result.fallback_errors?.length);
+  }
+  const invalid=primary("2026-12-08",399);
+  assert.equal(await selectTwseOfficialSnapshot(invalid,new Map(),now,async()=>{throw Error("unexpected");}),invalid);
+  console.log("TWSE latest completed historical display, 98% coverage and no current-date promotion: PASS");
+}
