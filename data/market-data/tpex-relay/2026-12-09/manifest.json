@@ -1,15 +1,21 @@
 {
   "canonical_storage": "keywayk09/tv-papertrader main/data",
   "capture_errors": {
-    "institutional": "RuntimeError: TPEX_INSTI_OPENAPI_source_date_mismatch:2026-12-08",
     "margin": "RuntimeError: TPEX_MARGIN_OPENAPI_source_date_mismatch:2026-12-08",
     "sbl_balance": "RuntimeError: TPEX_SBL_MODERN_exact_date_empty",
     "sbl_volume": "RuntimeError: TPEX_SBL_MODERN_exact_date_empty"
   },
-  "captured_at_utc": "2026-12-08T21:22:54.696023Z",
-  "datasets": {},
+  "captured_at_utc": "2026-12-09T10:25:36.399507Z",
+  "datasets": {
+    "institutional": {
+      "endpoint": "https://www.tpex.org.tw/www/zh-tw/insti/dailyTrade?type=Daily&sect=EW&date=115%2F12%2F09&id=&response=json",
+      "file": "institutional.json",
+      "row_count": 864,
+      "sha256": "27ed7e487431e3b1231c5be96a8e099c690a29517632eb9a2521ab21e5ac653c",
+      "source_date": "2026-12-09"
+    }
+  },
   "missing_datasets": [
-    "institutional",
     "margin",
     "sbl_balance",
     "sbl_volume"
