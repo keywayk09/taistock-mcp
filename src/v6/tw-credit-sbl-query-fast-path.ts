@@ -368,13 +368,14 @@ function requestedLayers(query: string) {
 async function resolveAsOf(input: {
   as_of: string;
   explicit: boolean;
+  implicit_candidate_date?: string;
   resolveWindow: WindowResolver;
 }) {
   if (input.explicit) {
     const exact = await input.resolveWindow({ as_of: input.as_of, trading_days: 1 });
     return { resolved: exact.end_date, mode: "EXPLICIT_EXACT_TRADING_DAY" as const };
   }
-  let candidate = input.as_of;
+  let candidate = input.implicit_candidate_date ?? input.as_of;
   for (let guard = 0; guard < 14; guard += 1) {
     try {
       const exact = await input.resolveWindow({ as_of: candidate, trading_days: 1 });
@@ -394,12 +395,14 @@ export async function runFamilyCreditSblQueryFastPath(
     query: string;
     as_of: string;
     as_of_explicit?: boolean;
+    implicit_candidate_date?: string;
   },
   deps: FastPathDeps = {},
 ) {
   const symbol = String(input.symbol ?? "").trim();
   if (!/^\d{4,6}$/.test(symbol)) throw new Error("invalid_taiwan_symbol");
   if (!/^\d{4}-\d{2}-\d{2}$/.test(input.as_of)) throw new Error("invalid_as_of_date");
+  if (input.implicit_candidate_date && (input.implicit_candidate_date !== input.as_of && input.implicit_candidate_date !== shiftDays(input.as_of, -1))) throw new Error("invalid_implicit_candidate_date");
   const baseFetcher = deps.fetcher ?? fetch;
   let externalRequestCount = 0;
   const countedFetcher: typeof fetch = async (...args) => {
@@ -409,7 +412,7 @@ export async function runFamilyCreditSblQueryFastPath(
   const resolveWindow: WindowResolver = deps.window_resolver ?? ((value) => resolveTwseTradingWindowStart({ ...value, fetcher: countedFetcher }));
   let asOfResolution: Awaited<ReturnType<typeof resolveAsOf>>;
   try {
-    asOfResolution = await resolveAsOf({ as_of: input.as_of, explicit: input.as_of_explicit === true, resolveWindow });
+    asOfResolution = await resolveAsOf({ as_of: input.as_of, explicit: input.as_of_explicit === true, implicit_candidate_date: input.implicit_candidate_date, resolveWindow });
   } catch (error) {
     return {
       ok: false,
