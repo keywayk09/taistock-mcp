@@ -298,6 +298,7 @@ export function registerLegacyOwnerChipTools(server: McpServer, env: Env) {
         sbl_short_sale: "get_tw_sbl_short_sale(as_of)",
       },
       status: credit.status,
+      error: "error" in credit ? credit.error ?? null : null,
       current_summary: {
         margin_short: marginLatest ? {
           trade_date: marginLatest.trade_date ?? null,
