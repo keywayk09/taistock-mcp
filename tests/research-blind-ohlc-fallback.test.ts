@@ -226,3 +226,36 @@ assert.equal(wrongDate.ok, false);
 assert.equal(wrongDate.error, "CANONICAL_OHLC_EMPTY");
 
 console.log("research-blind-ohlc-fallback: PASS");
+
+
+ // Explicit blanks must never be coerced to zero; genuine zero volume remains valid.
+ {
+   const input = {symbol, trade_date:date, timeframe:"1m" as const, decision_time:"09:03", limit:1};
+   const cases: Array<{name:string, changes:Record<number,string>, accepted:boolean}> = [
+     {name:"blank volume",changes:{7:""},accepted:false},
+     {name:"blank open",changes:{3:"",5:"0"},accepted:false},
+     {name:"zero prices",changes:{3:"0",4:"0",5:"0",6:"0"},accepted:false},
+     {name:"negative prices",changes:{3:"-100",4:"-90",5:"-110",6:"-99"},accepted:false},
+     {name:"negative volume",changes:{7:"-1"},accepted:false},
+     {name:"invalid high",changes:{4:"98"},accepted:false},
+     {name:"genuine zero volume",changes:{7:"0"},accepted:true},
+     {name:"normal data",changes:{},accepted:true},
+   ];
+   for(const c of cases) {
+     const cols=row(symbol,date,"09:01",100).split(",");
+     for(const [i,v] of Object.entries(c.changes)) cols[Number(i)]=v;
+     const csv=[HEADER_1M,row(symbol,date,"09:00",100),cols.join(","),row(symbol,date,"09:02",102),""].join("\n");
+     const out=await readResearchBlindOhlcFallback(memoryEnv(path1m,csv),input);
+     assert.equal(out.ok,c.accepted,c.name);
+     if(c.accepted) {
+       assert.equal(out.returned,1,c.name);
+       assert.equal(out.rows.length,1,c.name);
+       assert.equal(out.row_count,3,c.name);
+       assert.equal(out.formal_blind_eligible,false,c.name);
+     } else {
+       assert.equal(out.error,"CORRUPTED_PREFIX_SOURCE",c.name);
+       assert.deepEqual(out.rows,[],c.name);
+     }
+   }
+ }
+ console.log("Blind OHLC strict core validation and limit semantics: PASS");
