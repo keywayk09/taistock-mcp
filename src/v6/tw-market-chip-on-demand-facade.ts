@@ -1,3 +1,4 @@
+import { describeChipEvidenceAvailability } from "./chip-evidence-availability.ts";
 import {
   getTwMarketChipSummaryPublished as getLegacyPublishedSummary,
   MARKET_DATA_PUBLISHED_GATEWAY_VERSION as LEGACY_PUBLISHED_GATEWAY_VERSION,
@@ -108,7 +109,7 @@ export async function getTwMarketChipSummaryOnDemand(env: Env, input: PublishedG
 
   return {
     ...legacyRecord,
-    ok: currentUsable || legacyRecord.ok === true,
+    ...describeChipEvidenceAvailability(currentUsable, legacyRecord.ok === true, onDemand.requested_as_of),
     version: TW_MARKET_CHIP_ON_DEMAND_FACADE_VERSION,
     provider_versions: {
       on_demand: TW_CHIP_ON_DEMAND_VERSION,
@@ -124,7 +125,6 @@ export async function getTwMarketChipSummaryOnDemand(env: Env, input: PublishedG
     requested_as_of: onDemand.requested_as_of,
     data_as_of: currentUsable ? onDemand.requested_as_of : null,
     status: onDemand.status,
-    history_available: legacyRecord.ok === true,
     preferred_current_evidence: "on_demand_current",
     on_demand_current: onDemand,
     warrant_activity: warrantActivity,
