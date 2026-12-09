@@ -103,9 +103,14 @@ if __name__ == "__main__":
     if sys.argv[1] == "--self-test":
         self_test()
     else:
-        day = dt.datetime.now(ZoneInfo("Asia/Taipei")).date()
-        while day.weekday() >= 5:
-            day -= dt.timedelta(days=1)
+        if len(sys.argv) > 2:
+            day = dt.date.fromisoformat(sys.argv[2])
+            if day.weekday() >= 5:
+                raise ValueError("MASTER_PINNED_DATE_NOT_WEEKDAY")
+        else:
+            day = dt.datetime.now(ZoneInfo("Asia/Taipei")).date()
+            while day.weekday() >= 5:
+                day -= dt.timedelta(days=1)
         try:
             capture(pathlib.Path(sys.argv[1]), day)
         except Exception as exc:
