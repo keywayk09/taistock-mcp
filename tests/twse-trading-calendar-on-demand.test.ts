@@ -94,9 +94,26 @@ assert.equal(attempted.length, 2, "recovered calendar must be cached");
 resetTwseTradingCalendarCacheForTests();
 let badCalls = 0;
 const badFetcher: typeof fetch = async () => { badCalls++; return new Response(JSON.stringify({stat: "ok", queryYear: 2027, data: [["2027-01-01", "holiday"]]})); };
-await assert.rejects(resolveTwseTradingWindowStart({as_of: "2026-12-09", trading_days: 1, fetcher: badFetcher}), /twse_calendar_all_routes_failed:.*year_mismatch/);
+await assert.rejects(resolveTwseTradingWindowStart({as_of: "2025-12-09", trading_days: 1, fetcher: badFetcher}), /twse_calendar_all_routes_failed:.*year_mismatch/);
 assert.equal(badCalls, 2, "bounded attempts; no guessed calendar");
 resetTwseTradingCalendarCacheForTests();
-await assert.rejects(resolveTwseTradingWindowStart({as_of: "2026-12-09", trading_days: 1, fetcher: async () => new Response(JSON.stringify({stat: "ok", queryYear: 2026, data: [["2027-01-01", "holiday"]]}))}), /row_date_mismatch/);
+await assert.rejects(resolveTwseTradingWindowStart({as_of: "2025-12-09", trading_days: 1, fetcher: async () => new Response(JSON.stringify({stat: "ok", queryYear: 2025, data: [["2027-01-01", "holiday"]]}))}), /row_date_mismatch/);
+resetTwseTradingCalendarCacheForTests();
+let offlineCalls = 0;
+const offlineFetcher: typeof fetch = async () => { offlineCalls++; throw new Error("provider offline"); };
+const offline = await resolveTwseTradingWindowStart({as_of: "2026-12-09", trading_days: 5, fetcher: offlineFetcher});
+assert.equal(offline.start_date, "2026-12-03");
+assert.equal(offline.calendar_sources[0].mode, "PUBLISHED_SCHEDULE_SNAPSHOT");
+for (const day of ["2026-02-12","2026-02-20","2026-09-25","2026-09-28","2026-10-26","2026-12-25"]) {
+  await assert.rejects(resolveTwseTradingWindowStart({as_of: day, trading_days: 1, fetcher: offlineFetcher}), /requested_as_of_not_trading_day/);
+}
+assert.equal(offlineCalls, 2, "offline published snapshot cached, no repeated network retry");
+const across = await resolveTwseTradingWindowStart({as_of: "2027-01-04", trading_days: 3, fetcher: offlineFetcher});
+assert.equal(across.start_date, "2026-12-30");
+assert.equal(across.end_date, "2027-01-04");
+assert.deepEqual(across.calendar_sources.map(x => x.year).sort(), [2026,2027]);
+assert.equal(offlineCalls, 4);
+await assert.rejects(resolveTwseTradingWindowStart({as_of: "2027-12-31", trading_days: 1, fetcher: offlineFetcher}), /requested_as_of_not_trading_day/);
+console.log("TWSE published-schedule snapshot offline and year rollover: PASS");
 console.log("TWSE calendar year rollover recovery, cache and strict failure: PASS");
 console.log("TWSE exact trading-calendar window tests passed");
