@@ -173,7 +173,8 @@ import { parseTwseDatedMarket, loadTwseDatedMarket } from "../src/v6/twse-dated-
   await assert.rejects(loadTwseDatedMarket(day,1,new Map(),(async()=>new Response("",{status:302})) as typeof fetch),/HTTP_302/);
 }
 assert.match(stable,/selectTwseOfficialSnapshot\(await loadTwseOpenApi\(meta\), meta\)/);
-assert.match(stable,/Math\.ceil\(primary\.normalized_count \* 0\.98\)/);
+assert.match(stable,/return selectTwseDatedSnapshot\(primary, meta, MIN_COVERAGE\.TWSE, now, loader\);/);
+assert.match(readFileSync("src/v6/twse-dated-market-fallback.ts", "utf8"),/Math\.max\(700, Math\.ceil\(primary\.normalized_count \* 0\.98\)\)/);
 console.log("TWSE dated official fallback parser and stale-date rejection: PASS");
 
 import { SourceTransportBreaker, isSourceTransportFailure } from "../src/v6/source-transport-breaker.ts";
