@@ -5,11 +5,29 @@ type YearCalendar = {
   year: number;
   closed_dates: Set<string>;
   source_url: string;
+  source_mode: "LIVE_OFFICIAL" | "PUBLISHED_SCHEDULE_SNAPSHOT";
 };
 type CalendarCacheEntry = { expires_at: number; promise: Promise<YearCalendar> };
 
 const CALENDAR_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 const calendarCache = new Map<number, CalendarCacheEntry>();
+
+// Published TWSE annual schedule, preserved across the official endpoint's
+// year rollover. Only planned closures, not unscheduled weather closures.
+// Sources: TWSE 115-year HTML report indexed before rollover (28 rows),
+// and TWSE 116-year JSON report (29 rows, observed 2026-12-10).
+// The remote URL is mutable; the year-specific closure dates below are fixed.
+// The live, strictly validated official calendar remains preferred.
+const PUBLISHED_SCHEDULES: Readonly<Record<number, { source_url: string; closed: readonly string[] }>> = {
+  2026: {
+    source_url: "https://www.twse.com.tw/holidaySchedule/holidaySchedule?queryYear=112&response=html",
+    closed: ["2026-01-01","2026-02-12","2026-02-13","2026-02-16","2026-02-17","2026-02-18","2026-02-19","2026-02-20","2026-02-27","2026-04-03","2026-04-06","2026-05-01","2026-06-19","2026-09-25","2026-09-28","2026-10-09","2026-10-26","2026-12-25"],
+  },
+  2027: {
+    source_url: "https://www.twse.com.tw/rwd/zh/holidaySchedule/holidaySchedule?queryYear=115&response=json",
+    closed: ["2027-01-01","2027-02-02","2027-02-03","2027-02-04","2027-02-05","2027-02-08","2027-02-09","2027-02-10","2027-03-01","2027-04-05","2027-04-06","2027-04-30","2027-06-09","2027-09-15","2027-09-28","2027-10-11","2027-10-25","2027-12-24","2027-12-31"],
+  },
+};
 
 function validIsoDate(value: string) {
   return /^\d{4}-\d{2}-\d{2}$/.test(value);
@@ -83,10 +101,14 @@ async function loadYearCalendar(year: number, fetcher: FetchLike) {
             closedDates.add(date);
           }
       
-          return { year, closed_dates: closedDates, source_url: sourceUrl };
+          return { year, closed_dates: closedDates, source_url: sourceUrl, source_mode: "LIVE_OFFICIAL" };
       } catch (error) {
         errors.push(error instanceof Error ? error.message : String(error));
       }
+    }
+    const snapshot = PUBLISHED_SCHEDULES[year];
+    if (snapshot && snapshot.closed.every(date => validIsoDate(date) && Number(date.slice(0, 4)) === year && !isWeekend(date))) {
+      return { year, closed_dates: new Set(snapshot.closed), source_url: snapshot.source_url, source_mode: "PUBLISHED_SCHEDULE_SNAPSHOT" };
     }
     throw new Error("twse_calendar_all_routes_failed:" + errors.join(";"));
   })();
@@ -144,6 +166,7 @@ export async function resolveTwseTradingWindowStart(input: {
           calendar_years: [...calendars.keys()].sort((a, b) => a - b),
           source: "TWSE official historical holiday schedule",
           source_urls: [...calendars.values()].map((item) => item.source_url),
+          calendar_sources: [...calendars.values()].map(item => ({year: item.year, mode: item.source_mode, source_url: item.source_url})),
           persistence: "NONE" as const,
           previous_day_substitution: false,
         };
