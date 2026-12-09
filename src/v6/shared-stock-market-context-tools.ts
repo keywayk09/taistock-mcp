@@ -1,6 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { verifyDailyArchiveReceipt } from "./daily-archive-receipt.ts";
+import { projectDailyResponseRows } from "./daily-response-projection.ts";
 import {
   readFamilyCanonicalOhlc,
   readFamilyStockMarketContext,
@@ -270,6 +271,8 @@ export function registerSharedStockMarketContextTools(server: McpServer, env: En
           provenance, data_as_of: end, daily, intraday_5m: null, error: null }, error: null,
         version: SHARED_STOCK_MARKET_CONTEXT_TOOLS_VERSION });
     }
+    const selected = filtered.slice(-limit);
+    const responseCanonical = { ...canonical, daily: canonical.daily ? projectDailyResponseRows(canonical.daily, selected) : canonical.daily };
     return out({
       ok: canonical.status === "READY",
       display_usable: filtered.length > 0,
@@ -280,8 +283,8 @@ export function registerSharedStockMarketContextTools(server: McpServer, env: En
       end_date: end,
       dataset_version: canonical.dataset_version ?? null,
       provenance: canonical.provenance ?? null,
-      data: filtered.slice(-limit),
-      canonical,
+      data: selected,
+      canonical: responseCanonical,
       error: receipt && !receipt.verified ? receipt.reason : canonical.error ?? null,
       version: SHARED_STOCK_MARKET_CONTEXT_TOOLS_VERSION,
     });
