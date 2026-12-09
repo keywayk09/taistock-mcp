@@ -73,8 +73,9 @@ function rowTradeDate(row: Row) {
 }
 
 function coreValid(row: Row) {
-  const o = Number(row.open), h = Number(row.high), l = Number(row.low), c = Number(row.close), v = Number(row.volume ?? 0);
-  return [o, h, l, c, v].every(Number.isFinite) && v >= 0 && h >= Math.max(o, l, c) && l <= Math.min(o, h, c);
+  const { open: o, high: h, low: l, close: c, volume: v } = row;
+  if (typeof o !== "number" || typeof h !== "number" || typeof l !== "number" || typeof c !== "number" || typeof v !== "number") return false;
+  return [o, h, l, c, v].every(Number.isFinite) && Math.min(o, h, l, c) > 0 && v >= 0 && h >= Math.max(o, l, c) && l <= Math.min(o, h, c);
 }
 
 function fail(error: string, extra: Record<string, unknown> = {}) {
