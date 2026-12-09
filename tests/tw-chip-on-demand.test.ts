@@ -197,6 +197,7 @@ console.log("Current versus historical chip evidence availability: PASS");
 
 import { createHash } from "node:crypto";
 import { getTpexSblPayload } from "../src/v6/tpex-cloudflare-transport.ts";
+import { runFamilyCreditSblQueryFastPath, resetTwCreditSblFastPathCacheForTests } from "../src/v6/tw-credit-sbl-query-fast-path.ts";
 {
   // Values read from the independently verified 2026-12-09 relay; reduced
   // one-symbol fixture (not a live transport or full-market test).
@@ -253,4 +254,19 @@ import { getTpexSblPayload } from "../src/v6/tpex-cloudflare-transport.ts";
   const direct=await getTpexSblPayload(day,fetcher);
   assert.equal(direct.balance[0].Date,day);
   console.log("TPEx SBL on-demand exact-date paired relay, date cache and fail-closed: PASS");
+  resetTwCreditSblFastPathCacheForTests();
+  mode="relay";
+  const deps = {fetcher, history_reader: async () => ({margin:[],sbl_short_sale:[],securities_lending:[],datasets:[]}), window_resolver: async ({as_of,trading_days}:{as_of:string;trading_days:number}) => ({start_date:as_of,end_date:as_of,trading_days})};
+  const result = await runFamilyCreditSblQueryFastPath({} as any,{symbol:"5347",query:"融資融券 借券賣出 借券餘額 1日",as_of:day,as_of_explicit:true,market_hint:"otc"},deps);
+  assert.equal(result.layers?.sbl_short_sale?.current_status,"READY");
+  assert.equal(result.layers?.sbl_short_sale?.latest?.sold_shares,17000);
+  assert.equal(result.layers?.sbl_short_sale?.latest?.balance_shares,40561886);
+  assert.equal(result.layers?.margin_short?.current_status,"ERROR");
+  assert.equal(result.layers?.securities_lending?.current_status,"ERROR");
+  assert.notEqual(result.status,"READY");
+  mode="mixed";
+  const bad=await runFamilyCreditSblQueryFastPath({} as any,{symbol:"5347",query:"借券賣出 1日",as_of:day,as_of_explicit:true,market_hint:"otc"},deps);
+  assert.equal(bad.layers?.sbl_short_sale?.latest,null);
+  assert.equal(bad.layers?.sbl_short_sale?.current_status,"ERROR");
+  console.log("Credit fast path shared TPEx gateway and independent layer failure: PASS");
 }
