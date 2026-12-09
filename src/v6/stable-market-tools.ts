@@ -277,19 +277,26 @@ async function loadTwseOpenApi(meta: Map<string, CompanyMeta>): Promise<MarketSn
   }
 }
 
-// Only use the independently dated official daily table after the regular
-// session. Never guess the date, merge snapshots, or replace valid primary data.
+// Use the independently dated daily table only for a completed weekday.
+// Before 14:00 or on weekends, it may improve historical display but cannot
+// make a snapshot eligible for today's decision. Holidays must still prove the
+// actual requested date through MI_INDEX; never guess or relabel returned rows.
 export async function selectTwseOfficialSnapshot(
   primary: MarketSnapshot, meta: Map<string, CompanyMeta>, now = Date.now(),
   loader = loadTwseDatedMarket,
 ): Promise<MarketSnapshot> {
-  const date = taipeiSnapshotDate(now);
+  const today = taipeiSnapshotDate(now);
   const clock = new Date(now + 8 * 3600000);
-  const dateQuality = inspectMarketSnapshotDate(primary.rows, date);
-  if (dateQuality.current_date_eligible || clock.getUTCHours() < 14 || clock.getUTCDay() === 0 || clock.getUTCDay() === 6) return primary;
+  const dateQuality = inspectMarketSnapshotDate(primary.rows, today);
+  if (dateQuality.current_date_eligible) return primary;
   // Do not lower the existing coverage contract when the primary is incomplete.
   // For a valid stale baseline require >=98% of its ordinary-stock coverage.
   if (primary.errors.length || primary.normalized_count < MIN_COVERAGE.TWSE || !dateQuality.historical_display_eligible) return primary;
+  if (clock.getUTCHours() < 14) clock.setUTCDate(clock.getUTCDate() - 1);
+  while (clock.getUTCDay() === 0 || clock.getUTCDay() === 6) clock.setUTCDate(clock.getUTCDate() - 1);
+  const date = clock.toISOString().slice(0,10);
+  // Do not spend a request on an equal or older snapshot.
+  if (!dateQuality.source_date || date <= dateQuality.source_date) return primary;
   try {
     const minimum = Math.max(700, Math.ceil(primary.normalized_count * 0.98));
     const rows = await loader(date, minimum, meta);
