@@ -197,27 +197,30 @@ console.log("Current versus historical chip evidence availability: PASS");
 
 import { createHash } from "node:crypto";
 import { getTpexSblPayload } from "../src/v6/tpex-cloudflare-transport.ts";
+import { runFamilyCreditSblQueryFastPath, resetTwCreditSblFastPathCacheForTests } from "../src/v6/tw-credit-sbl-query-fast-path.ts";
 {
   // Values read from the independently verified 2026-12-09 relay; reduced
   // one-symbol fixture (not a live transport or full-market test).
   const day="2026-12-09";
   const balance={AvailableVolumesForSBLShortSale:"148,524",CompanyName:"世界",Date:day,SecuritiesBorrowingAdjustment:"0",SecuritiesBorrowingBalanceOfTheMarketDay:"40,561,886",SecuritiesBorrowingBalancePreviousDay:"40,544,886",SecuritiesBorrowingReturn:"0",SecuritiesBorrowingSale:"17,000",SecuritiesCompanyCode:"5347"};
   const volume={CompanyName:"世界",Date:day,SBLAmount:null,SBLVolume:17,SecuritiesCompanyCode:"5347"};
+  const margin={Date:day,"證券代號":"5347","證券名稱":"世界","融資前日餘額":"100","融資今日餘額":"110","融券前日餘額":"10","融券今日餘額":"11"};
   let mode:"relay"|"mixed"|"undated"|"tamper"|"modern"|"direct"="relay";
   let calls=0;
   const fetcher:typeof fetch=async(input)=>{
     calls++;
     const url=String(input);
+    if(url.includes("tpex_mainboard_margin_balance")) return new Response("",{status:302,headers:{location:"https://www.tpex.org.tw/errors"}});
     if(url.includes("tpex_margin_sbl")||url.includes("tpex_short_sell")){
       if(mode==="direct")return jsonResponse([url.includes("tpex_margin_sbl")?balance:volume]);
       return new Response("",{status:302,headers:{location:"https://www.tpex.org.tw/errors"}});
     }
     const balances=[balance],volumes=mode==="mixed"?[volume,{...volume,Date:"2026-12-08"}]:mode==="undated"?[{...volume,Date:undefined}]:[volume];
-    const payloads={sbl_balance:JSON.stringify(balances),sbl_volume:JSON.stringify(volumes)};
+    const payloads={sbl_balance:JSON.stringify(balances),sbl_volume:JSON.stringify(volumes),margin:JSON.stringify([margin])};
     if(url.includes("/market-data/tpex-relay/")){
       if(mode==="modern")return new Response("missing",{status:404});
       if(url.endsWith("/manifest.json"))return jsonResponse({schema:"TPEX_OFFICIAL_RELAY_V2",trade_date:day,source_owner:"TPEx",datasets:Object.fromEntries(Object.entries(payloads).map(([k,p])=>[k,{source_date:day,row_count:JSON.parse(p).length,sha256:createHash("sha256").update(p).digest("hex"),file:k+".json"}]))});
-      const p=url.endsWith("/sbl_balance.json")?payloads.sbl_balance:payloads.sbl_volume;
+      const p=url.endsWith("/margin.json")?payloads.margin:url.endsWith("/sbl_balance.json")?payloads.sbl_balance:payloads.sbl_volume;
       return new Response(mode==="tamper"?p.replace("17,000","18,000").replace('"SBLVolume":17','"SBLVolume":18'):p);
     }
     if(url.includes("/www/zh-tw/margin/sbl")&&mode==="modern"){
@@ -253,4 +256,33 @@ import { getTpexSblPayload } from "../src/v6/tpex-cloudflare-transport.ts";
   const direct=await getTpexSblPayload(day,fetcher);
   assert.equal(direct.balance[0].Date,day);
   console.log("TPEx SBL on-demand exact-date paired relay, date cache and fail-closed: PASS");
+  mode="relay";
+  resetTwCreditSblFastPathCacheForTests();
+  const history = {margin:[],sbl_short_sale:[],securities_lending:[],datasets:[]};
+  const request = {symbol:"5347",query:"融資融券 借券賣出 1日",as_of:"2026-12-10",implicit_candidate_date:day};
+  const deps = {fetcher,history_reader:async()=>history,window_resolver:async (x:{as_of:string;trading_days:number})=>({start_date:x.as_of,end_date:x.as_of,trading_days:x.trading_days})};
+  const fast:any=await runFamilyCreditSblQueryFastPath({} as Env, request,deps);
+  assert.equal(fast.requested_as_of,"2026-12-10");
+  assert.equal(fast.resolved_as_of,day);
+  assert.equal(fast.previous_day_substitution,false);
+  assert.equal(fast.market,"otc");
+  assert.equal(fast.layers.margin_short.current_status,"READY");
+  assert.equal(fast.layers.sbl_short_sale.current_status,"READY");
+  assert.equal(fast.layers.sbl_short_sale.latest.sold_shares,17000);
+  assert.equal(fast.layers.sbl_short_sale.latest.balance_shares,40561886);
+  assert.equal(fast.layers.sbl_short_sale.latest.sold_amount,null);
+  assert.equal(fast.diagnostics.tpex_exact_date_gateway_calls,2);
+  const before=calls;
+  await runFamilyCreditSblQueryFastPath({} as Env,request,deps);
+  assert.equal(calls-before,1,"only failed TWSE read repeats; verified exact-date OTC payloads are cached");
+  // Fail both SBL relay and official routes; an older row is history only.
+  resetTwCreditSblFastPathCacheForTests();
+  mode="tamper";
+  const broken:any=await runFamilyCreditSblQueryFastPath({} as Env,request,{...deps,history_reader:async()=>({...history,sbl_short_sale:[{...fast.layers.sbl_short_sale.latest,trade_date:"2026-12-08"}]})});
+  assert.equal(broken.layers.sbl_short_sale.current_status,"ERROR");
+  assert.equal(broken.layers.sbl_short_sale.latest,null);
+  assert.equal(broken.layers.sbl_short_sale.rows[0].trade_date,"2026-12-08");
+  assert.equal(broken.layers.margin_short.current_status,"READY");
+  assert.match(broken.layers.sbl_short_sale.current_error,/TPEX_SBL_PAIR_ALL_TRANSPORTS_FAILED/);
+  console.log("Credit fast path exact-date TPEx recovery, completed-session candidate and isolated failures: PASS");
 }
