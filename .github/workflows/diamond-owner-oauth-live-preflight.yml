@@ -62,7 +62,8 @@ jobs:
                   print('FAIL',label)
               else: print('PASS',label)
           for base in (mcp, issuer):
-              request('health',base+'/health')
+              code, _, _ = request('health',base+'/health')
+              check(code==200,'HEALTH '+base)
           url = issuer+'/.well-known/oauth-authorization-server'
           code, _, meta = request('issuer',url)
           request('issuer-client-comparison',url,client='python')
@@ -77,7 +78,7 @@ jobs:
               if path!='/family-mcp':
                   challenge=headers.get('www-authenticate','')
                   correct=metadata_url in challenge and ('scope="'+scope+'"') in challenge
-                  print('OWNER_BASELINE_CHALLENGE_'+('MATCH' if correct else 'MISMATCH' if code==401 else 'UNOBSERVABLE'),path)
+                  check(code==401 and correct,'OWNER_EXACT_CHALLENGE '+path)
           print('LIVE_READ_ONLY_PREFLIGHT_COMPLETE', 'failures=',failures)
           if failures: raise SystemExit(1)
           PY
