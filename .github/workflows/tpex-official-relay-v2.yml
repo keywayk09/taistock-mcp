@@ -51,6 +51,7 @@ jobs:
           import datetime as dt
           import hashlib
           import json
+          import os
           import pathlib
           import re
           import urllib.parse
@@ -79,8 +80,11 @@ jobs:
           def stable_payload(body):
               return json.dumps(body, ensure_ascii=False, separators=(',', ':'), sort_keys=True)
 
-          def target_weekday():
-              day = dt.datetime.now(TAIPEI).date()
+          def target_weekday(now=None):
+              now = now or dt.datetime.now(TAIPEI)
+              # Delayed evening schedules may start the next morning. Match the
+              # watchdog's completed-weekday window, not an unfinished session.
+              day = now.date() - dt.timedelta(days=int(now.hour < 17))
               while day.weekday() >= 5:
                   day -= dt.timedelta(days=1)
               return day
@@ -230,6 +234,10 @@ jobs:
 
           day = target_weekday()
           trade_date = day.isoformat()
+          # Pin once for all subsequent steps, even if the job crosses midnight.
+          with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as env_file:
+              env_file.write('TPEX_RELAY_TRADE_DATE=' + trade_date + '\n')
+          print('TPEx relay pinned target: ' + trade_date)
           urls = urls_for(day)
           base = ROOT / trade_date
           base.mkdir(parents=True, exist_ok=True)
@@ -404,7 +412,7 @@ jobs:
       - name: Capture verified same-date company master envelope
         shell: bash
         run: |
-          python3 scripts/capture-tpex-company-master-relay.py /tmp/tpex-relay-build/data/market-data/tpex-relay
+          python3 scripts/capture-tpex-company-master-relay.py /tmp/tpex-relay-build/data/market-data/tpex-relay "$TPEX_RELAY_TRADE_DATE"
 
       - name: Publish relay cache branch
         shell: bash
@@ -436,12 +444,10 @@ jobs:
           python3 - <<'PY'
           import datetime as dt
           import json
+          import os
           import pathlib
-          from zoneinfo import ZoneInfo
 
-          day = dt.datetime.now(ZoneInfo('Asia/Taipei')).date()
-          while day.weekday() >= 5:
-              day -= dt.timedelta(days=1)
+          day = dt.date.fromisoformat(os.environ['TPEX_RELAY_TRADE_DATE'])
           path = pathlib.Path('/tmp/tpex-relay-build/data/market-data/tpex-relay') / day.isoformat() / 'manifest.json'
           if not path.exists():
               print('::error title=TPEx relay missing::Exact-date manifest is absent: ' + str(path))

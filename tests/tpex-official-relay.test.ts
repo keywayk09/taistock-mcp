@@ -317,3 +317,30 @@ console.log("TPEx watchdog partial exact-date publication and monotonic retentio
  assert.ok(dailyRelay.indexOf("Capture verified same-date company master envelope")<dailyRelay.indexOf("Publish relay cache branch"));
  console.log("TPEx company master relay writer fixture and existing writer ordering: PASS");
 }
+
+
+{
+  // Execute the actual workflow date resolver, extracted as an AST node.
+  // No network, filesystem publication, or dependence on the current clock.
+  const driver = [
+    "import ast, datetime as dt, sys",
+    "from zoneinfo import ZoneInfo",
+    "TAIPEI=ZoneInfo('Asia/Taipei')",
+    "tree=ast.parse(sys.stdin.read())",
+    "node=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='target_weekday')",
+    "exec(compile(ast.Module(body=[node],type_ignores=[]),'<date-resolver>','exec'))",
+    "cases=[('2026-12-09T07:29:00','2026-12-08'),('2026-12-09T08:04:00','2026-12-08'),('2026-12-09T08:43:00','2026-12-08'),('2026-12-09T16:59:59','2026-12-08'),('2026-12-09T17:00:00','2026-12-09'),('2026-12-09T22:42:00','2026-12-09'),('2026-12-10T00:01:00','2026-12-09'),('2026-12-12T12:00:00','2026-12-11'),('2026-12-13T22:00:00','2026-12-11'),('2026-12-14T08:00:00','2026-12-11'),('2026-12-14T17:00:00','2026-12-14')]",
+    "for raw,expected in cases:",
+    "  actual=target_weekday(dt.datetime.fromisoformat(raw).replace(tzinfo=TAIPEI)).isoformat()",
+    "  assert actual==expected,(raw,actual,expected)",
+    "print('date resolver 11/11 PASS')",
+  ].join("\n");
+  const result=spawnSync("python3",["-c",driver],{input:embeddedPython(dailyRelay),encoding:"utf8"});
+  assert.equal(result.status,0,result.stderr);
+  assert.match(result.stdout,/11\/11 PASS/);
+  assert.match(dailyRelay,/TPEX_RELAY_TRADE_DATE=' \+ trade_date/);
+  assert.match(dailyRelay,/capture-tpex-company-master-relay\.py .*"\$TPEX_RELAY_TRADE_DATE"/);
+  assert.match(dailyRelay,/day = dt\.date\.fromisoformat\(os\.environ\['TPEX_RELAY_TRADE_DATE'\]\)/);
+  assert.match(read("scripts/capture-tpex-company-master-relay.py"),/day = dt\.date\.fromisoformat\(sys\.argv\[2\]\)/);
+  console.log("TPEx delayed relay completed-weekday resolver 11/11 and single-date propagation: PASS");
+}
