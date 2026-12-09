@@ -4,6 +4,9 @@ on:
   pull_request:
     paths:
       - 'src/v6/family-oauth-public-client-compat.ts'
+      - 'src/owner-oauth-worker.ts'
+      - 'src/v6/owner-oauth.ts'
+      - 'src/v6/family-oauth.ts'
       - '.github/workflows/diamond-owner-oauth-live-preflight.yml'
 
 permissions:
@@ -35,8 +38,10 @@ jobs:
                   h = pathlib.Path(tmp) / 'headers'
                   b = pathlib.Path(tmp) / 'body'
                   args = ['curl','--silent','--show-error','--max-time','15','--dump-header',str(h),'--output',str(b),'--write-out','%{http_code}']
-                  if client == 'python':
-                      args += ['--user-agent','Python-urllib/3.14','--header','Accept: application/json, text/event-stream']
+                  if client in ('python', 'python-ua-only'):
+                      args += ['--user-agent','Python-urllib/3.14']
+                  if client in ('python', 'curl-accept-only'):
+                      args += ['--header','Accept: application/json, text/event-stream']
                   if payload is not None:
                       args += ['--header','Accept: application/json, text/event-stream','--header','Content-Type: application/json','--data-binary',json.dumps(payload)]
                   result = subprocess.run(args + [url], capture_output=True, text=True)
@@ -62,10 +67,16 @@ jobs:
                   print('FAIL',label)
               else: print('PASS',label)
           for base in (mcp, issuer):
-              request('health',base+'/health')
+              code, _, _ = request('health',base+'/health')
+              check(code==200,'HEALTH '+base)
           url = issuer+'/.well-known/oauth-authorization-server'
           code, _, meta = request('issuer',url)
-          request('issuer-client-comparison',url,client='python')
+          # Diagnostic only: isolate the two changed request headers. Do not
+          # treat an alternate client profile as a workaround for access denial.
+          accept_code, _, _ = request('issuer-client-comparison',url,client='curl-accept-only')
+          ua_code, _, _ = request('issuer-client-comparison',url,client='python-ua-only')
+          both_code, _, _ = request('issuer-client-comparison',url,client='python')
+          print('ISSUER_HEADER_MATRIX', json.dumps({'baseline':code,'accept_only':accept_code,'python_ua_only':ua_code,'both':both_code},sort_keys=True))
           check(code==200 and meta.get('issuer')==issuer and meta.get('authorization_endpoint')==issuer+'/authorize' and meta.get('token_endpoint')==issuer+'/oauth/token' and 'owner:full' in (meta.get('scopes_supported') or []) and 'family:read' not in (meta.get('scopes_supported') or []),'OWNER_ISSUER')
           for path, expected_issuer, scope in (('/my-mcp',issuer,'owner:full'),('/mcp',issuer,'owner:full'),('/family-mcp',mcp,'family:read')):
               metadata_url = mcp+'/.well-known/oauth-protected-resource'+path
@@ -77,7 +88,7 @@ jobs:
               if path!='/family-mcp':
                   challenge=headers.get('www-authenticate','')
                   correct=metadata_url in challenge and ('scope="'+scope+'"') in challenge
-                  print('OWNER_BASELINE_CHALLENGE_'+('MATCH' if correct else 'MISMATCH' if code==401 else 'UNOBSERVABLE'),path)
+                  check(code==401 and correct,'OWNER_EXACT_CHALLENGE '+path)
           print('LIVE_READ_ONLY_PREFLIGHT_COMPLETE', 'failures=',failures)
           if failures: raise SystemExit(1)
           PY
