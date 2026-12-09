@@ -167,3 +167,28 @@ resetTwChipOnDemandCacheForTests();
   assert.equal(r.source_health.length,2);
 }
 console.log("Optional read deadlines and focused institutional query isolation: PASS");
+
+
+import { describeChipEvidenceAvailability } from "../src/v6/chip-evidence-availability.ts";
+import { readFileSync } from "node:fs";
+{
+  const cases = [
+    { current: true, history: true, scope: "CURRENT_AND_HISTORY" },
+    { current: true, history: false, scope: "CURRENT_ONLY" },
+    { current: false, history: true, scope: "HISTORY_ONLY" },
+    { current: false, history: false, scope: "NONE" },
+  ] as const;
+  for (const c of cases) {
+    const actual = describeChipEvidenceAvailability(c.current, c.history, date);
+    assert.equal(actual.ok, c.current || c.history);
+    assert.equal(actual.ok_scope, c.scope);
+    assert.equal(actual.current_usable, c.current);
+    assert.equal(actual.current_data_as_of, c.current ? date : null);
+    assert.equal(actual.history_available, c.history);
+  }
+  for (const path of ["src/v6/tw-market-chip-on-demand-facade.ts", "src/v6/tw-market-data-tools.ts"]) {
+    const source = readFileSync(path, "utf8");
+    assert.match(source, /\.\.\.describeChipEvidenceAvailability\(currentUsable,/);
+  }
+}
+console.log("Current versus historical chip evidence availability: PASS");

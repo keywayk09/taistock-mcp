@@ -1,3 +1,4 @@
+import { describeChipEvidenceAvailability } from "./chip-evidence-availability.ts";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { getTwMarketCrossSection } from "./market-data-cross-section";
@@ -62,13 +63,12 @@ async function currentWithLegacyHistory(
   const currentUsable = currentLayer.status === "READY" || currentLayer.status === "READY_EMPTY";
   return {
     ...history,
-    ok: currentUsable || history?.ok === true,
+    ...describeChipEvidenceAvailability(currentUsable, history?.ok === true, current.requested_as_of),
     version: TW_CHIP_ON_DEMAND_VERSION,
     storage: "ON_DEMAND_CURRENT+LEGACY_ARCHIVE_READ_ONLY",
     read_strategy: "OFFICIAL_EXACT_DATE_ON_DEMAND_FIRST; LEGACY_HISTORY_CONTEXT_ONLY",
     requested_as_of: current.requested_as_of,
     status: currentLayer.status,
-    history_available: history?.ok === true,
     preferred_current_evidence: "on_demand_current",
     on_demand_current: currentLayer,
     on_demand_source_health: current.source_health,
