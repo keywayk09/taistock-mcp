@@ -52,6 +52,7 @@ function makeFetcher(t86Date = "20260903") {
     if (url.includes("tpex_3insti_daily_trading") || url.includes("tpex_mainboard_margin_balance")) {
       return jsonResponse([{ Date: date, "證券代號": "5347", "證券名稱": "世界" }]);
     }
+    if (url.includes("tpex_margin_sbl") || url.includes("tpex_short_sell")) return jsonResponse([{Date:date,SecuritiesCompanyCode:"5347"}]);
     return jsonResponse([]);
   };
   return { fetcher, calls: () => calls };
@@ -192,3 +193,64 @@ import { readFileSync } from "node:fs";
   }
 }
 console.log("Current versus historical chip evidence availability: PASS");
+
+
+import { createHash } from "node:crypto";
+import { getTpexSblPayload } from "../src/v6/tpex-cloudflare-transport.ts";
+{
+  // Values read from the independently verified 2026-12-09 relay; reduced
+  // one-symbol fixture (not a live transport or full-market test).
+  const day="2026-12-09";
+  const balance={AvailableVolumesForSBLShortSale:"148,524",CompanyName:"世界",Date:day,SecuritiesBorrowingAdjustment:"0",SecuritiesBorrowingBalanceOfTheMarketDay:"40,561,886",SecuritiesBorrowingBalancePreviousDay:"40,544,886",SecuritiesBorrowingReturn:"0",SecuritiesBorrowingSale:"17,000",SecuritiesCompanyCode:"5347"};
+  const volume={CompanyName:"世界",Date:day,SBLAmount:null,SBLVolume:17,SecuritiesCompanyCode:"5347"};
+  let mode:"relay"|"mixed"|"undated"|"tamper"|"modern"|"direct"="relay";
+  let calls=0;
+  const fetcher:typeof fetch=async(input)=>{
+    calls++;
+    const url=String(input);
+    if(url.includes("tpex_margin_sbl")||url.includes("tpex_short_sell")){
+      if(mode==="direct")return jsonResponse([url.includes("tpex_margin_sbl")?balance:volume]);
+      return new Response("",{status:302,headers:{location:"https://www.tpex.org.tw/errors"}});
+    }
+    const balances=[balance],volumes=mode==="mixed"?[volume,{...volume,Date:"2026-12-08"}]:mode==="undated"?[{...volume,Date:undefined}]:[volume];
+    const payloads={sbl_balance:JSON.stringify(balances),sbl_volume:JSON.stringify(volumes)};
+    if(url.includes("/market-data/tpex-relay/")){
+      if(mode==="modern")return new Response("missing",{status:404});
+      if(url.endsWith("/manifest.json"))return jsonResponse({schema:"TPEX_OFFICIAL_RELAY_V2",trade_date:day,source_owner:"TPEx",datasets:Object.fromEntries(Object.entries(payloads).map(([k,p])=>[k,{source_date:day,row_count:JSON.parse(p).length,sha256:createHash("sha256").update(p).digest("hex"),file:k+".json"}]))});
+      const p=url.endsWith("/sbl_balance.json")?payloads.sbl_balance:payloads.sbl_volume;
+      return new Response(mode==="tamper"?p.replace("17,000","18,000").replace('"SBLVolume":17','"SBLVolume":18'):p);
+    }
+    if(url.includes("/www/zh-tw/margin/sbl")&&mode==="modern"){
+      const row=Array(14).fill("0");row[0]="5347";row[1]="世界";row[8]="40,544,886";row[9]="17,000";row[12]="40,561,886";row[13]="148,524";
+      return jsonResponse({date:"20261209",tables:[{date:"115/12/09",data:[row]}]});
+    }
+    return new Response("missing",{status:404});
+  };
+  resetTwChipOnDemandCacheForTests();
+  const first=await getTwChipOnDemandSnapshot({symbol:"5347",as_of:day,only_layer:"sbl_short_sale",fetcher});
+  assert.equal(first.market,"otc");
+  assert.equal(first.layers.sbl_short_sale.status,"READY");
+  assert.equal(first.layers.sbl_short_sale.source_date_verified,true);
+  assert.equal(first.layers.sbl_short_sale.latest?.sold_shares,17000);
+  assert.equal(first.layers.sbl_short_sale.latest?.sold_volume_shares,17000);
+  assert.equal(first.layers.sbl_short_sale.latest?.balance_shares,40561886);
+  assert.equal(first.layers.sbl_short_sale.latest?.sold_amount,null);
+  const initial=calls;
+  await getTwChipOnDemandSnapshot({symbol:"5347",as_of:day,only_layer:"sbl_short_sale",fetcher});
+  // TWSE failed requests are not cached; the successful OTC pair is cached.
+  assert.equal(calls-initial,1);
+  const prior=await getTwChipOnDemandSnapshot({symbol:"5347",as_of:"2026-12-08",only_layer:"sbl_short_sale",fetcher});
+  assert.notEqual(prior.layers.sbl_short_sale.status,"READY");
+  for(const bad of ["mixed","undated","tamper"] as const){
+    mode=bad;
+    await assert.rejects(()=>getTpexSblPayload(day,fetcher),/TPEX_SBL_PAIR_ALL_TRANSPORTS_FAILED/);
+  }
+  mode="modern";
+  const recovered=await getTpexSblPayload(day,fetcher);
+  assert.equal(recovered.volume[0].SBLVolume,17);
+  assert.equal(recovered.volume[0].SBLAmount,null);
+  mode="direct";
+  const direct=await getTpexSblPayload(day,fetcher);
+  assert.equal(direct.balance[0].Date,day);
+  console.log("TPEx SBL on-demand exact-date paired relay, date cache and fail-closed: PASS");
+}
