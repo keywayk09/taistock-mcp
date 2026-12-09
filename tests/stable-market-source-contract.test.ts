@@ -312,3 +312,36 @@ import {parseTpexMasterRelay,loadTpexCompanyMasterRelay,TPEX_COMPANY_MASTER_JSON
  await assert.rejects(loadTpexCompanyMasterWithFallback(async()=>{throw Error("timeout")},async()=>{throw Error("302")},881,async()=>{throw Error("bad hash")}),/timeout.*bad hash.*302/);
 }
 console.log("TPEx company master exact-date relay, integrity and fallback order: PASS");
+
+import { aggregateMarket, regimeFromAggregate } from "../src/v6/market-breadth.ts";
+import type { StableSnapshotRow } from "../src/v6/stable-market-tools.ts";
+assert.match(stable, /import \{ aggregateMarket, regimeFromAggregate \} from "\.\/market-breadth"/);
+{
+  const fixture = (values: Array<number | null>): StableSnapshotRow[] => values.map((change_percent, i) => ({
+    market:"TWSE", symbol:String(1000+i), name:"Fixture", sector:"", open:10, high:10, low:10, close:10, previous_close:10,
+    change:0, change_percent, trade_volume:100, trade_value:1000, last_updated:"1151209", source:"fixture", trade_value_basis:"official"
+  }));
+  const aggregate = (values: Array<number | null>) => aggregateMarket(fixture(values));
+  assert.equal(aggregate([-1,2]).median_change_percent,0.5);
+  assert.equal(aggregate([-2,-1,3,4]).median_change_percent,1);
+  assert.equal(aggregate([-2,1,4]).median_change_percent,1);
+  assert.equal(aggregate([1]).median_change_percent,1);
+  assert.equal(aggregate([]).median_change_percent,0);
+  assert.equal(aggregate([null,1]).stocks,1);
+  assert.equal(aggregate([1,2]).advance_decline_ratio,null);
+  assert.equal(regimeFromAggregate(aggregate([1,2])),"risk_on");
+  assert.equal(regimeFromAggregate(aggregate([0.5,0.5])),"mixed");
+  assert.equal(regimeFromAggregate(aggregate([0,0])),"mixed");
+  assert.equal(regimeFromAggregate(aggregate([])),"mixed");
+  assert.equal(regimeFromAggregate(aggregate([-1,-2])),"risk_off");
+  assert.equal(regimeFromAggregate(aggregate([-1,1])),"mixed");
+  assert.equal(regimeFromAggregate(aggregate([-1,1,2])),"risk_on");
+  assert.equal(regimeFromAggregate(aggregate([-2,-1,1])),"risk_off");
+  const result=aggregate([2,-1,0]);
+  assert.equal(result.advancers+result.decliners+result.unchanged,result.stocks);
+  assert.equal(result.total_trade_value,3000);
+  assert.equal(result.top_gainers[0].change_percent,2);
+  assert.equal(result.top_losers[0].change_percent,-1);
+  assert.equal(JSON.parse(JSON.stringify(aggregate([1,2]))).advance_decline_ratio,null);
+}
+console.log("Market breadth median and zero-decliner regime boundary: PASS");
