@@ -1,5 +1,5 @@
-import type { StableSnapshotRow } from "./stable-market-tools.ts";
-import { normalizeSnapshotDate } from "./market-snapshot-date.ts";
+import type { StableSnapshotRow, MarketSnapshot } from "./stable-market-tools.ts";
+import { normalizeSnapshotDate, inspectMarketSnapshotDate, taipeiSnapshotDate } from "./market-snapshot-date.ts";
 
 export const TWSE_MI_INDEX_URL = "https://www.twse.com.tw/rwd/zh/afterTrading/MI_INDEX";
 type Meta = {symbol:string;name:string;sector:string};
@@ -46,4 +46,35 @@ export async function loadTwseDatedMarket(date:string,minimum:number,metadata:Re
   const res=await fetcher(url,{redirect:"manual",headers:{Accept:"application/json","User-Agent":"Mozilla/5.0","Cache-Control":"no-cache"},signal:AbortSignal.timeout(5000)});
   if(!res.ok)throw Error("TWSE_MI_INDEX_HTTP_"+res.status);
   return parseTwseDatedMarket(await res.json(),date,minimum,metadata);
+}
+
+
+// Use the independently dated daily table only for a completed weekday.
+// Before 14:00 or on weekends, it may improve historical display but cannot
+// make a snapshot eligible for today's decision. Holidays must still prove the
+// actual requested date through MI_INDEX; never guess or relabel returned rows.
+export async function selectTwseDatedSnapshot(
+  primary: MarketSnapshot, meta: ReadonlyMap<string, Meta>, minimumPrimaryCoverage: number, now = Date.now(),
+  loader = loadTwseDatedMarket,
+): Promise<MarketSnapshot> {
+  const today = taipeiSnapshotDate(now);
+  const clock = new Date(now + 8 * 3600000);
+  const dateQuality = inspectMarketSnapshotDate(primary.rows, today);
+  if (dateQuality.current_date_eligible) return primary;
+  // Do not lower the existing coverage contract when the primary is incomplete.
+  // For a valid stale baseline require >=98% of its ordinary-stock coverage.
+  if (primary.errors.length || primary.normalized_count < minimumPrimaryCoverage || !dateQuality.historical_display_eligible) return primary;
+  if (clock.getUTCHours() < 14) clock.setUTCDate(clock.getUTCDate() - 1);
+  while (clock.getUTCDay() === 0 || clock.getUTCDay() === 6) clock.setUTCDate(clock.getUTCDate() - 1);
+  const date = clock.toISOString().slice(0,10);
+  // Do not spend a request on an equal or older snapshot.
+  if (!dateQuality.source_date || date <= dateQuality.source_date) return primary;
+  try {
+    const minimum = Math.max(700, Math.ceil(primary.normalized_count * 0.98));
+    const rows = await loader(date, minimum, meta);
+    if (rows.length < minimum || !inspectMarketSnapshotDate(rows, date).current_date_eligible) throw Error("TWSE_MI_INDEX_FALLBACK_COVERAGE_OR_DATE");
+    return { market:"TWSE",provider:"TWSE_MI_INDEX_EXACT_DATE",rows,raw_count:rows.length,normalized_count:rows.length,errors:[] };
+  } catch (e) {
+    return {...primary,fallback_errors:[e instanceof Error ? e.message : String(e)]};
+  }
 }
