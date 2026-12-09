@@ -77,4 +77,26 @@ const crossYear = await resolveTwseTradingWindowStart({
 assert.deepEqual(crossYear.calendar_years, [2025, 2026]);
 assert.ok(crossYear.start_date < "2026-01-01");
 
+// A newer default year must not be accepted for an older requested year.
+resetTwseTradingCalendarCacheForTests();
+const attempted: string[] = [];
+const rolloverFetcher: typeof fetch = async (input) => {
+  const yearParam = new URL(String(input)).searchParams.get("queryYear")!;
+  attempted.push(yearParam);
+  return new Response(JSON.stringify(yearParam === "115" ? {stat: "ok", queryYear: 2027, data: [["2027-01-01", "holiday"]]} : calendarPayload(2026)));
+};
+const recovered = await resolveTwseTradingWindowStart({as_of: "2026-12-09", trading_days: 5, fetcher: rolloverFetcher});
+assert.equal(recovered.start_date, "2026-12-03");
+assert.equal(recovered.end_date, "2026-12-09");
+assert.deepEqual(attempted, ["115", "2026"]);
+await resolveTwseTradingWindowStart({as_of: "2026-12-09", trading_days: 1, fetcher: rolloverFetcher});
+assert.equal(attempted.length, 2, "recovered calendar must be cached");
+resetTwseTradingCalendarCacheForTests();
+let badCalls = 0;
+const badFetcher: typeof fetch = async () => { badCalls++; return new Response(JSON.stringify({stat: "ok", queryYear: 2027, data: [["2027-01-01", "holiday"]]})); };
+await assert.rejects(resolveTwseTradingWindowStart({as_of: "2026-12-09", trading_days: 1, fetcher: badFetcher}), /twse_calendar_all_routes_failed:.*year_mismatch/);
+assert.equal(badCalls, 2, "bounded attempts; no guessed calendar");
+resetTwseTradingCalendarCacheForTests();
+await assert.rejects(resolveTwseTradingWindowStart({as_of: "2026-12-09", trading_days: 1, fetcher: async () => new Response(JSON.stringify({stat: "ok", queryYear: 2026, data: [["2027-01-01", "holiday"]]}))}), /row_date_mismatch/);
+console.log("TWSE calendar year rollover recovery, cache and strict failure: PASS");
 console.log("TWSE exact trading-calendar window tests passed");
