@@ -12,7 +12,7 @@ import {
   type SblShortSaleRow,
 } from "./tw-market-data.ts";
 import { normalizeTwseMiMargnOfficial } from "./twse-mi-margin-official.ts";
-import { getTpexInstitutionalPayload, getTpexMarginPayload } from "./tpex-cloudflare-transport.ts";
+import { getTpexInstitutionalPayload, getTpexMarginPayload, getTpexSblPayload } from "./tpex-cloudflare-transport.ts";
 
 export const TW_CHIP_ON_DEMAND_VERSION = "tw-chip-on-demand/v1.0.0";
 
@@ -206,31 +206,11 @@ async function loadSource<T extends Row>(input: {
 
 async function loadTpexSbl(input: { as_of: string; symbol: string; fetcher: FetchLike }): Promise<SourceResult<SblShortSaleRow>> {
   const retrievedAt = new Date().toISOString();
-  const balanceUrl = "https://www.tpex.org.tw/openapi/v1/tpex_margin_sbl";
-  const volumeUrl = "https://www.tpex.org.tw/openapi/v1/tpex_short_sell";
   try {
-    const [balance, volume] = await Promise.all([
-      fetchJsonCached(balanceUrl, input.fetcher),
-      fetchJsonCached(volumeUrl, input.fetcher),
-    ]);
-    const balanceDate = sourceDate(balance);
-    const volumeDate = sourceDate(volume);
-    if (!balanceDate) throw new Error("source_date_missing:tpex_margin_sbl");
-    if (balanceDate !== input.as_of || (volumeDate && volumeDate !== input.as_of)) {
-      return {
-        source_id: "tpex_sbl_short_sale",
-        source_name: "TPEX_MARGIN_SBL+TPEX_SHORT_SELL",
-        market: "otc",
-        status: "PENDING",
-        requested_date: input.as_of,
-        source_date: balanceDate,
-        source_date_verified: false,
-        completeness: "FULL_OFFICIAL_DATASET",
-        rows: [],
-        error: `source_date_mismatch:${balanceDate}${volumeDate ? `/${volumeDate}` : ""}`,
-        retrieved_at: retrievedAt,
-      };
-    }
+    const pair = await fetchJsonCached("tpex-sbl-pair", input.fetcher,
+      () => getTpexSblPayload(input.as_of, input.fetcher), "tpex-sbl-pair|" + input.as_of) as Awaited<ReturnType<typeof getTpexSblPayload>>;
+    const { balance, volume } = pair;
+    const balanceDate = input.as_of;
     const rows = filterSymbol(normalizeTpexSblShortSale(balance, volume, input.as_of), input.symbol, input.as_of);
     return {
       source_id: "tpex_sbl_short_sale",
