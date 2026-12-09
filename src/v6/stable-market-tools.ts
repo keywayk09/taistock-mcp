@@ -14,7 +14,7 @@ import { loadTpexCompanyMasterWithFallback, loadTpexCompanyMasterJson, loadTpexC
 import { resolveScopedMarketRankings } from "./scoped-market-ranking";
 import { aggregateMarket, regimeFromAggregate } from "./market-breadth";
 import { inspectMarketSnapshotDate, taipeiSnapshotDate } from "./market-snapshot-date";
-import { loadTwseDatedMarket } from "./twse-dated-market-fallback";
+import { loadTwseDatedMarket, selectTwseDatedSnapshot } from "./twse-dated-market-fallback";
 import { loadMisBatchesWithRecovery } from "./mis-batch-recovery";
 
 /**
@@ -73,7 +73,7 @@ export type StableSnapshotRow = {
   trade_value_basis: "official" | "last_x_volume_estimate";
 };
 
-type MarketSnapshot = {
+export type MarketSnapshot = {
   market: StableMarket;
   provider: string;
   rows: StableSnapshotRow[];
@@ -277,27 +277,12 @@ async function loadTwseOpenApi(meta: Map<string, CompanyMeta>): Promise<MarketSn
   }
 }
 
-// Only use the independently dated official daily table after the regular
-// session. Never guess the date, merge snapshots, or replace valid primary data.
+// Retain the production entry point and existing coverage threshold.
 export async function selectTwseOfficialSnapshot(
   primary: MarketSnapshot, meta: Map<string, CompanyMeta>, now = Date.now(),
   loader = loadTwseDatedMarket,
 ): Promise<MarketSnapshot> {
-  const date = taipeiSnapshotDate(now);
-  const clock = new Date(now + 8 * 3600000);
-  const dateQuality = inspectMarketSnapshotDate(primary.rows, date);
-  if (dateQuality.current_date_eligible || clock.getUTCHours() < 14 || clock.getUTCDay() === 0 || clock.getUTCDay() === 6) return primary;
-  // Do not lower the existing coverage contract when the primary is incomplete.
-  // For a valid stale baseline require >=98% of its ordinary-stock coverage.
-  if (primary.errors.length || primary.normalized_count < MIN_COVERAGE.TWSE || !dateQuality.historical_display_eligible) return primary;
-  try {
-    const minimum = Math.max(700, Math.ceil(primary.normalized_count * 0.98));
-    const rows = await loader(date, minimum, meta);
-    if (rows.length < minimum || !inspectMarketSnapshotDate(rows, date).current_date_eligible) throw Error("TWSE_MI_INDEX_FALLBACK_COVERAGE_OR_DATE");
-    return { market:"TWSE",provider:"TWSE_MI_INDEX_EXACT_DATE",rows,raw_count:rows.length,normalized_count:rows.length,errors:[] };
-  } catch (e) {
-    return {...primary,fallback_errors:[errorText(e)]};
-  }
+  return selectTwseDatedSnapshot(primary, meta, MIN_COVERAGE.TWSE, now, loader);
 }
 
 async function loadTwseOfficial(meta: Map<string, CompanyMeta>): Promise<MarketSnapshot> {
