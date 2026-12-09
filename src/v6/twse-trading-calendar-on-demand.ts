@@ -41,38 +41,54 @@ async function loadYearCalendar(year: number, fetcher: FetchLike) {
   if (existing && existing.expires_at > now) return existing.promise;
 
   const promise = (async (): Promise<YearCalendar> => {
-    const sourceUrl = calendarUrl(year);
-    const response = await fetcher(sourceUrl, {
-      cache: "no-store",
-      headers: {
-        Accept: "application/json",
-        "User-Agent": "Diamond-TWSE-Trading-Calendar-ReadOnly/1.0",
-      },
-    });
-    if (!response.ok) throw new Error(`twse_calendar_http_${response.status}`);
-    const payload = await response.json() as Record<string, any>;
-    if (payload?.stat !== "ok" || !Array.isArray(payload?.data)) {
-      throw new Error("twse_calendar_invalid_payload");
+    // The official endpoint can default to a newly published year even when
+    // the request names the older ROC year. Never accept a mismatched calendar.
+    const primary = calendarUrl(year);
+    const alternate = new URL(primary);
+    alternate.searchParams.set("queryYear", String(year));
+    const errors: string[] = [];
+    for (const sourceUrl of [primary, alternate.toString()]) {
+      try {
+          const response = await fetcher(sourceUrl, {
+            cache: "no-store",
+            signal: AbortSignal.timeout(5000),
+            headers: {
+              Accept: "application/json",
+              "User-Agent": "Diamond-TWSE-Trading-Calendar-ReadOnly/1.0",
+            },
+          });
+          if (!response.ok) throw new Error(`twse_calendar_http_${response.status}`);
+          const payload = await response.json() as Record<string, any>;
+          if (payload?.stat !== "ok" || !Array.isArray(payload?.data) || payload.data.length === 0) {
+            throw new Error("twse_calendar_invalid_payload");
+          }
+          const observedYear = Number(payload?.queryYear ?? String(payload?.date ?? "").slice(0, 4));
+          if (observedYear !== year) {
+            throw new Error(`twse_calendar_year_mismatch:${observedYear || "unknown"}`);
+          }
+      
+          if (!payload.data.every((row: unknown) => Array.isArray(row) && row.length >= 2 && validIsoDate(String(row[0] ?? "")) && Number(String(row[0]).slice(0, 4)) === year)) {
+            throw new Error("twse_calendar_row_date_mismatch");
+          }
+          const closedDates = new Set<string>();
+          for (const row of payload.data as unknown[]) {
+            if (!Array.isArray(row) || row.length < 2) continue;
+            const date = String(row[0] ?? "").trim();
+            const name = String(row[1] ?? "").trim();
+            if (!validIsoDate(date) || Number(date.slice(0, 4)) !== year) continue;
+            if (isWeekend(date)) continue;
+            // TWSE's schedule also lists explicit first/last trading days around long
+            // holidays. Those rows are open sessions and must not be marked closed.
+            if (/開始交易日|最後交易日/.test(name)) continue;
+            closedDates.add(date);
+          }
+      
+          return { year, closed_dates: closedDates, source_url: sourceUrl };
+      } catch (error) {
+        errors.push(error instanceof Error ? error.message : String(error));
+      }
     }
-    const observedYear = Number(payload?.queryYear ?? String(payload?.date ?? "").slice(0, 4));
-    if (observedYear !== year) {
-      throw new Error(`twse_calendar_year_mismatch:${observedYear || "unknown"}`);
-    }
-
-    const closedDates = new Set<string>();
-    for (const row of payload.data as unknown[]) {
-      if (!Array.isArray(row) || row.length < 2) continue;
-      const date = String(row[0] ?? "").trim();
-      const name = String(row[1] ?? "").trim();
-      if (!validIsoDate(date) || Number(date.slice(0, 4)) !== year) continue;
-      if (isWeekend(date)) continue;
-      // TWSE's schedule also lists explicit first/last trading days around long
-      // holidays. Those rows are open sessions and must not be marked closed.
-      if (/開始交易日|最後交易日/.test(name)) continue;
-      closedDates.add(date);
-    }
-
-    return { year, closed_dates: closedDates, source_url: sourceUrl };
+    throw new Error("twse_calendar_all_routes_failed:" + errors.join(";"));
   })();
 
   calendarCache.set(year, { expires_at: now + CALENDAR_CACHE_TTL_MS, promise });
