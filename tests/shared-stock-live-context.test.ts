@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { readFamilyStockMarketContext } from "../src/v6/family-ohlc-read-bridge.ts";
 import { stockSessionFreshness } from "../src/v6/stock-session-freshness.ts";
+import { projectDailyResponseRows } from "../src/v6/daily-response-projection.ts";
 
 function liveContext(symbol = "2317") {
   return {
@@ -233,3 +234,25 @@ console.log("shared-stock-live-context: PASS");
   assert.equal(stockSessionFreshness({...base,now_ms:weekend,quote_date:"2026-12-06",quote_time_ms:weekend,trade_time_ms:weekend}).decision_eligible,false);
 }
 console.log("Stock freshness, after-hours snapshot and stale data gates: PASS");
+
+{
+  const rows = Array.from({length:191}, (_, i) => ({date: new Date(Date.UTC(2026,2,4+i)).toISOString().slice(0,10), close:100+i}));
+  const daily = { rows, row_count:191, returned:191, dataset_complete_view:true, formal_research_eligible:false, quality:{gate:"PENDING_VERIFICATION"}, dataset_hash:"source-hash" };
+  const result = projectDailyResponseRows(daily, rows.slice(-1));
+  assert.equal(result.rows.length,1);
+  assert.equal(result.returned,1);
+  assert.equal(result.row_count,1);
+  assert.equal(result.source_row_count,191);
+  assert.equal(result.source_returned,191);
+  assert.equal(result.dataset_complete_view,false);
+  assert.equal(result.formal_research_eligible,false);
+  assert.equal(result.quality.gate,"PENDING_VERIFICATION");
+  assert.equal(result.dataset_hash,"source-hash");
+  assert.equal(daily.rows.length,191);
+  assert.equal(projectDailyResponseRows(daily, []).returned,0);
+  assert.equal(projectDailyResponseRows(daily, rows).dataset_complete_view,true);
+  assert.equal(projectDailyResponseRows({...daily,row_count:200},rows).dataset_complete_view,false);
+  assert.match(ownerTools,/projectDailyResponseRows\(canonical\.daily, selected\)/);
+  assert.match(ownerTools,/data: selected,\s*canonical: responseCanonical/);
+  console.log("Daily OHLC response nested range/limit and research boundary: PASS");
+}
