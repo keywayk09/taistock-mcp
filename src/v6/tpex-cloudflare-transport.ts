@@ -182,9 +182,7 @@ async function getRelayDataset(dataset: RelayDataset, requestedTradeDate?: strin
   if (!Array.isArray(body) || body.length !== Number(meta.row_count)) {
     throw new Error(`TPEX_RELAY_row_count_mismatch:${dataset}`);
   }
-  if (dataset === "institutional" || dataset === "margin") {
-    requireEveryRowRequestedDate(body, tradeDate, "TPEX_RELAY_" + dataset);
-  }
+  requireEveryRowRequestedDate(body, tradeDate, "TPEX_RELAY_" + dataset);
   return body;
 }
 
@@ -414,5 +412,43 @@ export async function getTpexMarginPayload(tradeDate: string, fetcher: typeof fe
     return body;
   } catch (directError) {
     return getExactRelayOrOfficialWeb("margin", tradeDate, directError, fetcher);
+  }
+}
+
+
+/** Exact-date paired SBL evidence for the user-facing on-demand reader.
+ * Never combine a stale or undated leg with a verified leg. The modern
+ * date-addressed response can supply both legs without inventing SBLAmount.
+ */
+export async function getTpexSblPayload(tradeDate: string, fetcher: typeof fetch = fetch) {
+  try {
+    const [balance, volume] = await Promise.all([
+      getTpexJsonAny("https://www.tpex.org.tw/openapi/v1/tpex_margin_sbl", "TPEX_SBL_BALANCE_OPENAPI", fetcher),
+      getTpexJsonAny("https://www.tpex.org.tw/openapi/v1/tpex_short_sell", "TPEX_SBL_VOLUME_OPENAPI", fetcher),
+    ]);
+    requireEveryRowRequestedDate(balance, tradeDate, "TPEX_SBL_BALANCE_OPENAPI");
+    requireEveryRowRequestedDate(volume, tradeDate, "TPEX_SBL_VOLUME_OPENAPI");
+    return { balance, volume };
+  } catch (directError) {
+    try {
+      const [balance, volume] = await Promise.all([
+        getRelayDataset("sbl_balance", tradeDate, fetcher),
+        getRelayDataset("sbl_volume", tradeDate, fetcher),
+      ]);
+      return { balance, volume };
+    } catch (relayError) {
+      try {
+        const url = "https://www.tpex.org.tw/www/zh-tw/margin/sbl?date=" + encodeURIComponent(adSlashDate(tradeDate)) + "&id=&response=json";
+        const body = await getTpexJsonAny(url, "TPEX_SBL_PAIR_MODERN", fetcher);
+        const rows = modernExactDateRows(body, tradeDate, "TPEX_SBL_PAIR_MODERN");
+        const balance = normalizeSblRows("sbl_balance", rows, tradeDate);
+        const volume = normalizeSblRows("sbl_volume", rows.filter(row => row.length > 13), tradeDate);
+        requireEveryRowRequestedDate(balance, tradeDate, "TPEX_SBL_BALANCE_MODERN");
+        requireEveryRowRequestedDate(volume, tradeDate, "TPEX_SBL_VOLUME_MODERN");
+        return { balance, volume };
+      } catch (modernError) {
+        throw new Error("TPEX_SBL_PAIR_ALL_TRANSPORTS_FAILED:direct=" + String(directError).slice(0, 180) + ";relay=" + String(relayError).slice(0, 180) + ";modern=" + String(modernError).slice(0, 180));
+      }
+    }
   }
 }
