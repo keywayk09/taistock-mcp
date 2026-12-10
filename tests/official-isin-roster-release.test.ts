@@ -1,0 +1,55 @@
+import assert from "node:assert/strict";
+import {parseOfficialIsin,loadOfficialIsin,createIsinRelayEnvelope,parseIsinRelayEnvelope,loadIsinRelay,ISIN_MINIMUM} from "../src/v6/official-isin-roster.ts";
+import {captureIsinRoster,verifyStagedIsinRosters} from "../scripts/capture-official-isin-relay.ts";
+import {mkdtemp,readFile,rm} from "node:fs/promises";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+const date="2026-12-10",fixtureNow=Date.parse(date+"T03:00:00Z");
+const line=(code:string,isin:string,market="上櫃")=>"<tr><td>"+code+"　測試</td><td>"+isin+"</td><td>2020/01/01</td><td>"+market+"</td><td>半導體</td><td>ESVUFR</td></tr>";
+const page=(rows:string,day="2026/12/10")=>"<html>最近更新日期: "+day+"<table>"+rows+"</table></html>";
+const a=line("5347","TW0005347001"),b=line("6488","TW0006488001");
+const roster=parseOfficialIsin(page(a+b),"otc",date,2);
+const listedRoster=parseOfficialIsin(page(line("2330","TW0002330008","上市")+line("1234","TW0001234001","上市創新板")),"tse",date,2);
+assert.equal(roster.rows.length,2);
+assert.throws(()=>parseOfficialIsin(page(a+b,"2026/12/09"),"otc",date,2),/PUBLICATION_DATE/);
+assert.throws(()=>parseOfficialIsin(page(a+a),"otc",date,2),/DUPLICATE/);
+assert.throws(()=>parseOfficialIsin(page(a+line("6488","TW0006488001","上市")),"otc",date,1),/MARKET_LABEL/);
+assert.throws(()=>parseOfficialIsin(page(a),"otc",date,2),/COVERAGE/);
+await assert.rejects(loadOfficialIsin("otc",date,async()=>new Response("blocked",{status:302})),/HTTP_302/);
+const envelope=await createIsinRelayEnvelope(roster,2,fixtureNow);
+assert.equal((await parseIsinRelayEnvelope(envelope,"otc",date,2,fixtureNow)).source,"VERIFIED_RELAY");
+await assert.rejects(parseIsinRelayEnvelope({...envelope,sha256:"0".repeat(64)},"otc",date,2,fixtureNow),/SHA/);
+await assert.rejects(parseIsinRelayEnvelope({...envelope,row_count:3},"otc",date,2,fixtureNow),/COUNT/);
+await assert.rejects(parseIsinRelayEnvelope(envelope,"tse",date,2,fixtureNow),/IDENTITY/);
+await assert.rejects(parseIsinRelayEnvelope(envelope,"otc",date,2,fixtureNow+86400000),/CAPTURE_DATE/);
+await assert.rejects(loadIsinRelay("otc",date,async()=>new Response("",{status:404})),/HTTP_404/);
+const large={...roster,rows:Array.from({length:ISIN_MINIMUM.otc},(_,i)=>({...roster.rows[0],symbol:String(1000+i),isin:"TW000"+String(1000+i)+"001"}))};
+const staging=await mkdtemp(join(tmpdir(),"isin-writer-fixture-"));
+try{
+  let originCount=0;
+  const first=await captureIsinRoster(staging,"otc",date,async(m,d,f,timeout)=>{
+    assert.equal(timeout,45_000);originCount++;return large;
+  },()=>fixtureNow);
+  assert.equal(first.source,"VERIFIED_RELAY");
+  assert.equal(first.rows.length,881);
+  const path=join(staging,date,"isin-otc-v1.json");
+  const bytes=await readFile(path,"utf8");
+  assert.equal((await parseIsinRelayEnvelope(JSON.parse(bytes),"otc",date,undefined,fixtureNow)).rows.length,881);
+  await captureIsinRoster(staging,"otc",date,async()=>{throw Error("valid envelope must not refetch")},()=>fixtureNow);
+  assert.equal(await readFile(path,"utf8"),bytes);
+  assert.equal(originCount,1);
+  await assert.rejects(captureIsinRoster(staging,"tse",date,async()=>{throw Error("ORIGIN_DOWN")},()=>fixtureNow),/ORIGIN_DOWN/);
+  await assert.rejects(readFile(join(staging,date,"isin-tse-v1.json"),"utf8"),/ENOENT/);
+  await assert.rejects(captureIsinRoster(staging,"otc",date,async()=>large,()=>fixtureNow+86400000),/REQUEST_DATE/);
+  assert.equal(await readFile(path,"utf8"),bytes);
+  const partialReceipt=await verifyStagedIsinRosters(staging,date,()=>fixtureNow);
+  assert.equal(partialReceipt.ready,false);assert.equal(partialReceipt.markets[0].ready,false);assert.equal(partialReceipt.markets[1].ready,true);
+  const fullListed={...listedRoster,rows:Array.from({length:ISIN_MINIMUM.tse},(_,i)=>({...listedRoster.rows[0],symbol:String(1000+i),isin:"TW000"+String(1000+i)+"001"}))};
+  await captureIsinRoster(staging,"tse",date,async()=>fullListed,()=>fixtureNow);
+  const complete=await verifyStagedIsinRosters(staging,date,()=>fixtureNow);
+  assert.equal(complete.ready,true);assert.equal(complete.decision_eligible,false);
+  assert.equal((await verifyStagedIsinRosters(staging,date,()=>fixtureNow+86400000)).ready,false);
+  console.log("Independent staged roster receipt partial, recovery, date rollover and no decision eligibility: PASS");
+}finally{await rm(staging,{recursive:true,force:true});}
+console.log("Actual compact writer temporary capture, byte readback, retention and no invalid publish: PASS");
+
