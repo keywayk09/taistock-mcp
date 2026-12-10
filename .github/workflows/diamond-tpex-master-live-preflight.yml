@@ -33,6 +33,8 @@ jobs:
           python3 scripts/capture-tpex-company-master-relay.py --self-test
           node --experimental-strip-types tests/official-isin-mis.test.ts
       - name: Discover independent official TDCC roster (diagnostic only)
+        env:
+          DIAMOND_TDCC_RESEARCH_FILE: ${{ runner.temp }}/diamond-tdcc-research.json
         run: python3 scripts/diamond-tdcc-roster-preflight.py
       - name: Pin Taipei date and verify included cache capacity
         id: capacity
@@ -71,6 +73,7 @@ jobs:
           DIAMOND_ISIN_PR_CACHE: ${{ steps.capacity.outputs.enabled == 'true' && '1' || '0' }}
           DIAMOND_ISIN_PR_ROOT: ${{ runner.temp }}/diamond-isin-pr
           DIAMOND_ISIN_PR_DATE: ${{ steps.capacity.outputs.date }}
+          DIAMOND_TDCC_RESEARCH_FILE: ${{ runner.temp }}/diamond-tdcc-research.json
         run: node --experimental-strip-types scripts/diamond-official-isin-live-preflight.ts
       - name: Revalidate public exact-date cache bytes before save
         id: verified

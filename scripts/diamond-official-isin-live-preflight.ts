@@ -159,6 +159,39 @@ const date=taipeiSnapshotDate();
 
  const dailyEvidence=probeTpexDaily(date);
  
+// Revalidate the compact TDCC diagnostic independently; never substitute it
+// into the authorized MIS roster contract. No extra full-market quote census.
+type TdccResearchRow={symbol:string;name:string;row_update_date:string};
+async function readTdccResearch(date:string){
+  const file=process.env.DIAMOND_TDCC_RESEARCH_FILE;
+  if(!file)throw Error("TDCC_RESEARCH_DISABLED");
+  if(resolve(file)!==resolve(process.env.RUNNER_TEMP??tmpdir(),"diamond-tdcc-research.json"))throw Error("TDCC_RESEARCH_PATH");
+  const st=await lstat(file);if(!st.isFile()||st.size>1_000_000)throw Error("TDCC_RESEARCH_FILE");
+  const e=JSON.parse(await readFile(file,"utf8"));
+  if(e.schema!=="TDCC_ROSTER_RESEARCH_V1"||e.source!=="https://opendata.tdcc.com.tw/getOD.ashx?id=1-1"||e.date!==date||taipeiSnapshotDate()!==date||e.production_eligible!==false||typeof e.payload!=="string"||!(/^[a-f0-9]{64}$/).test(e.raw_sha256)||createHash("sha256").update(e.payload).digest("hex")!==e.sha256)throw Error("TDCC_RESEARCH_IDENTITY");
+  const groups=JSON.parse(e.payload) as Record<IsinMarket,TdccResearchRow[]>;
+  const all=new Set<string>();
+  for(const m of ["tse","otc"] as const){
+    const rs=groups[m];
+    if(!Array.isArray(rs)||rs.length<ISIN_MINIMUM[m]||rs.length>1500)throw Error("TDCC_RESEARCH_COUNT");
+    for(const r of rs){
+      if(!r||typeof r.name!=="string"||!r.name||typeof r.symbol!=="string"||!isOrdinaryStock(r.symbol,r.name)||r.row_update_date!==date||all.has(r.symbol))throw Error("TDCC_RESEARCH_ROW");
+      all.add(r.symbol);
+    }
+  }
+  return groups;
+}
+const tdcc=await readTdccResearch(date).catch(e=>{console.log("TDCC_COMPACT_UNAVAILABLE",String(e));return null;});
+const nameKey=(s:string)=>s.normalize("NFKC").replace(/\s/g,"");
+function compareTdccRoster(market:IsinMarket,rows:readonly {symbol:string;name:string}[]){
+  if(!tdcc)return;
+  const official=new Map(rows.map(r=>[r.symbol,r.name]));
+  const candidates=new Map(tdcc[market].map(r=>[r.symbol,r.name]));
+  const missing=[...official.keys()].filter(c=>!candidates.has(c));
+  const extra=[...candidates.keys()].filter(c=>!official.has(c));
+  const names=[...official].filter(([c,n])=>candidates.has(c)&&nameKey(n)!==nameKey(candidates.get(c)!)).map(([c,n])=>({symbol:c,isin:n,tdcc:candidates.get(c)}));
+  console.log("TDCC_ISIN_IDENTITY_COMPARISON",JSON.stringify({market,date,isin_count:official.size,tdcc_count:candidates.size,intersection:official.size-missing.length,missing,extra,name_mismatches:names,exact_identity:!missing.length&&!extra.length&&!names.length,production_eligible:false}));
+}
 const failures:string[]=[];
 // The optional PR-scoped cache contains public roster envelopes only, never
 // quotes, code, credentials or production relay writes. Exact date, schema and
@@ -179,6 +212,7 @@ async function preflightRoster(market:IsinMarket,date:string){
   try{
     const roster=await loadIsinRelay(market,date);
     console.log("PREFLIGHT_ROSTER",market,"PUBLISHED_RELAY",roster.rows.length);
+    compareTdccRoster(market,roster.rows);
     if(market==="otc")for(const row of roster.rows)observedOtcRoster.set(row.symbol,row);
     return roster;
   }catch(e){
@@ -192,6 +226,7 @@ async function preflightRoster(market:IsinMarket,date:string){
       roster=await captureIsinRoster(stage,market,date);
       console.log("PREFLIGHT_ROSTER",market,"LOCAL_WRITER_READBACK_NOT_PUBLISHED",roster.rows.length);
     }
+    compareTdccRoster(market,roster.rows);
     if(market==="otc")for(const row of roster.rows)observedOtcRoster.set(row.symbol,row);
     return roster;
   }
