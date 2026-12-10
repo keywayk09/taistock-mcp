@@ -5,7 +5,8 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {captureIsinRoster} from "./capture-official-isin-relay.ts";
 import {loadOfficialIsinSnapshot,loadIsinRelay,ISIN_MINIMUM,type IsinMarket} from "../src/v6/official-isin-mis.ts";
-import {inspectMarketPriceQuality,isOrdinaryStock} from "../src/v6/mis-price-identity.ts";
+import {inspectMarketPriceQuality,isOrdinaryStock,rankingRows} from "../src/v6/mis-price-identity.ts";
+import type {StableSnapshotRow,MarketSnapshot} from "../src/v6/stable-market-tools.ts";
 import {inspectMarketSnapshotDate,taipeiSnapshotDate,normalizeSnapshotDate} from "../src/v6/market-snapshot-date.ts";
 
 // Execute the actual candidate code, not a separate parser or a previous-day
@@ -15,15 +16,16 @@ const date=taipeiSnapshotDate();
  // Independent after-close price evidence only. The existing OHLC archive
  // verifier uses this official round-lot daily endpoint. Never promote this
  // research probe into the intraday source contract or bypass the MIS gate.
- type DailyEvidenceRow={symbol:string;classification:"VERIFIED"|"NO_TRADE"|"UNKNOWN";volume:number|null};
+ type DailyEvidenceRow={symbol:string;classification:"VERIFIED"|"NO_TRADE"|"UNKNOWN";volume:number|null;row:StableSnapshotRow};
  const tidy=(v:unknown)=>String(v??"").replace(/<[^>]*>/g,"").replace(/\s/g,"");
  const numeric=(v:unknown)=>{const s=tidy(v).replace(/,/g,"");return /^\d+(?:\.\d+)?$/.test(s)&&Number.isFinite(Number(s))?Number(s):null;};
+ const signed=(v:unknown)=>{const s=tidy(v).replace(/,/g,"").replace(/[－−]/g,"-").replace(/＋/g,"+");return /^[+-]?\d+(?:\.\d+)?$/.test(s)&&Number.isFinite(Number(s))?Number(s):null;};
  function parseTpexDailyEvidence(value:unknown,expected:string){
    if(!value||typeof value!=="object"||Array.isArray(value))throw Error("TPEX_DAILY_SCHEMA");
    const body=value as {stat?:unknown;date?:unknown;tables?:unknown};
    if(!["ok","success"].includes(String(body.stat).toLowerCase())||normalizeSnapshotDate(body.date)!==expected)throw Error("TPEX_DAILY_DATE_OR_STATUS:"+String(body.date));
    if(!Array.isArray(body.tables))throw Error("TPEX_DAILY_TABLES");
-   const aliases=[["代號","證券代號"],["名稱","證券名稱"],["開盤","開盤價"],["最高","最高價"],["最低","最低價"],["收盤","收盤價"],["成交股數"]];
+   const aliases=[["代號","證券代號"],["名稱","證券名稱"],["開盤","開盤價"],["最高","最高價"],["最低","最低價"],["收盤","收盤價"],["成交股數"],["成交金額","成交金額(元)","成交金額（元）"],["漲跌","漲跌價差"]];
    const matching=body.tables.flatMap(t=>{
      if(!t||!Array.isArray(t.fields)||!Array.isArray(t.data))return [];
      const fields=t.fields.map(tidy);
@@ -40,14 +42,20 @@ const date=taipeiSnapshotDate();
      const [symbol,name]=indexes.slice(0,2).map(i=>tidy(raw[i]));
      if(!name||!isOrdinaryStock(symbol,name))continue;
      if(rows.has(symbol))throw Error("TPEX_DAILY_DUPLICATE:"+symbol);
-     const [open,high,low,close,volume]=indexes.slice(2).map(i=>numeric(raw[i]));
+     const [open,high,low,close,volume,amount]=indexes.slice(2,8).map(i=>numeric(raw[i]));
+     const change=signed(raw[indexes[8]]);
      const knownVolume=volume!==null&&Number.isSafeInteger(volume)&&volume>=0?volume:null;
      const verified=knownVolume!==null&&knownVolume>0&&open!==null&&low!==null&&high!==null&&close!==null&&low>0&&high>=low&&open>=low&&open<=high&&close>=low&&close<=high;
-     rows.set(symbol,{symbol,classification:knownVolume===0?"NO_TRADE":verified?"VERIFIED":"UNKNOWN",volume:knownVolume});
+     const previous=close!==null&&change!==null?close-change:null;
+     const noTrade=knownVolume===0&&amount===0;
+     const trade=verified&&amount!==null&&amount>0&&previous!==null&&previous>0;
+     const classification=noTrade?"NO_TRADE":trade?"VERIFIED":"UNKNOWN";
+     const row:StableSnapshotRow={market:"TPEx",symbol,name,sector:"",open:trade?open:null,high:trade?high:null,low:trade?low:null,close:trade?close:null,previous_close:trade?previous:null,change:trade?change:null,change_percent:trade?Math.round((close!/previous!-1)*10000)/100:null,trade_volume:knownVolume,trade_value:trade||noTrade?amount:null,trade_value_basis:trade?"official":noTrade?"no_trade":"unavailable",price_status:trade?"TRADE_VERIFIED":noTrade?"NO_TRADE":"TRADE_PRICE_UNAVAILABLE",last_updated:expected,source:"TPEx official exact-date round-lot daily close"};
+     rows.set(symbol,{symbol,classification,volume:knownVolume,row});
    }
    return rows;
  }
- const dailyFixture={stat:"ok",date:"20261210",tables:[{fields:["代號","名稱","開盤","最高","最低","收盤","成交股數"],data:[["5347","世界","100","105","99","103","1,000"],["6488","環球晶","--","--","--","--","0"],["3105","穩懋","100","105","99","98","2,000"],["0050","ETF","100","105","99","103","1,000"]]}]};
+ const dailyFixture={stat:"ok",date:"20261210",tables:[{fields:["代號","名稱","開盤","最高","最低","收盤","成交股數","成交金額(元)","漲跌"],data:[["5347","世界","100","105","99","103","1,000","102,000","+3"],["6488","環球晶","--","--","--","--","0","0","--"],["3105","穩懋","100","105","99","98","2,000","200,000","-2"],["0050","ETF","100","105","99","103","1,000","102,000","+3"]]}]};
  {
    const r=parseTpexDailyEvidence(dailyFixture,"2026-12-10");
    assert.equal(r.size,3);assert.equal(r.get("5347")?.classification,"VERIFIED");
@@ -56,11 +64,18 @@ const date=taipeiSnapshotDate();
    assert.throws(()=>parseTpexDailyEvidence({...dailyFixture,tables:[...dailyFixture.tables,...dailyFixture.tables]},"2026-12-10"),/TABLE_IDENTITY/);
    assert.throws(()=>parseTpexDailyEvidence({...dailyFixture,tables:[{...dailyFixture.tables[0],data:[...dailyFixture.tables[0].data,dailyFixture.tables[0].data[0]]}]},"2026-12-10"),/DUPLICATE/);
    assert.throws(()=>parseTpexDailyEvidence({...dailyFixture,tables:[{...dailyFixture.tables[0],date:"20261209"}]},"2026-12-10"),/TABLE_DATE/);
-   const missing=parseTpexDailyEvidence({...dailyFixture,tables:[{...dailyFixture.tables[0],data:[["5347","世界","100","105","99","103","--"]]}]},"2026-12-10");
+   const missing=parseTpexDailyEvidence({...dailyFixture,tables:[{...dailyFixture.tables[0],data:[["5347","世界","100","105","99","103","--","102,000","+3"]]}]},"2026-12-10");
    assert.equal(missing.get("5347")?.classification,"UNKNOWN");
-   console.log("Independent TPEx daily evidence exact date, schema, identity and price fixture PASS");
+   assert.equal(r.get("5347")?.row.previous_close,100);
+   assert.equal(r.get("5347")?.row.trade_value,102000);
+   assert.equal(r.get("5347")?.row.change_percent,3);
+   assert.equal(r.get("6488")?.row.close,null);
+   const special=parseTpexDailyEvidence({...dailyFixture,tables:[{...dailyFixture.tables[0],data:[["5347","世界","100","105","99","103","1,000","102,000","X0.00"],["6488","環球晶","--","--","--","--","0","5","--"]]}]},"2026-12-10");
+   assert.equal(special.get("5347")?.classification,"UNKNOWN");
+   assert.equal(special.get("6488")?.classification,"UNKNOWN");
+   console.log("Independent TPEx full daily snapshot exact date, identity, signed change, official value and no-trade fixture PASS");
  }
- const observedOtcRoster=new Set<string>();
+ const observedOtcRoster=new Map<string,{symbol:string;name:string;sector:string}>();
  async function probeTpexDaily(date:string){
    const now=new Date(Date.now()+8*3600000);
    if(now.getUTCDay()===0||now.getUTCDay()===6||now.getUTCHours()<14)return {status:"SKIP_NOT_AFTER_CLOSE"} as const;
@@ -88,13 +103,13 @@ async function preflightRoster(market:IsinMarket,date:string){
   try{
     const roster=await loadIsinRelay(market,date);
     console.log("PREFLIGHT_ROSTER",market,"PUBLISHED_RELAY",roster.rows.length);
-    if(market==="otc")for(const row of roster.rows)observedOtcRoster.add(row.symbol);
+    if(market==="otc")for(const row of roster.rows)observedOtcRoster.set(row.symbol,row);
     return roster;
   }catch(e){
     console.log("PREFLIGHT_RELAY_UNAVAILABLE",market,e instanceof Error?e.message:String(e));
     const roster=await captureIsinRoster(stage,market,date);
     console.log("PREFLIGHT_ROSTER",market,"LOCAL_WRITER_READBACK_NOT_PUBLISHED",roster.rows.length);
-    if(market==="otc")for(const row of roster.rows)observedOtcRoster.add(row.symbol);
+    if(market==="otc")for(const row of roster.rows)observedOtcRoster.set(row.symbol,row);
     return roster;
   }
 }
@@ -120,7 +135,15 @@ const evidence=await dailyEvidence;
    const {rows,...receipt}=evidence;
    const all=[...rows.values()];
    const matched=all.filter(r=>observedOtcRoster.has(r.symbol));
+   const unexpected=all.filter(r=>!observedOtcRoster.has(r.symbol)).map(r=>r.symbol);
+   const missing=[...observedOtcRoster.keys()].filter(s=>!rows.has(s));
    const count=(rs:DailyEvidenceRow[])=>({rows:rs.length,verified:rs.filter(r=>r.classification==="VERIFIED").length,no_trade:rs.filter(r=>r.classification==="NO_TRADE").length,unknown:rs.filter(r=>r.classification==="UNKNOWN").length,known_volume:rs.filter(r=>r.volume!==null).length});
+   const snapshot:MarketSnapshot={market:"TPEx",provider:"TPEX_OFFICIAL_DAILY_RESEARCH",rows:matched.map(r=>({...r.row,sector:observedOtcRoster.get(r.symbol)!.sector})),raw_count:all.length,normalized_count:matched.length,expected_roster_count:observedOtcRoster.size,errors:[]};
+   const quality=inspectMarketPriceQuality(snapshot.rows,0.98,observedOtcRoster.size);
+   const dateQuality=inspectMarketSnapshotDate(snapshot.rows,date);
+   const candidateReady=observedOtcRoster.size>=ISIN_MINIMUM.otc&&matched.length/observedOtcRoster.size>=0.98&&unexpected.length===0&&quality.price_eligible&&quality.volume_eligible&&dateQuality.current_date_eligible;
+   const ranks=Object.fromEntries((["gainers","losers","volume","value"] as const).map(metric=>[metric,rankingRows(snapshot.rows,metric,3)]));
+   console.log("CANDIDATE_TPEX_DAILY_FULL_SNAPSHOT",JSON.stringify({date,source:snapshot.provider,candidate_ready:candidateReady,missing,unexpected:observedOtcRoster.size?unexpected:null,price_quality:quality,date_quality:dateQuality,ranks,production_eligible:false}));
    console.log("CANDIDATE_TPEX_DAILY_EVIDENCE",JSON.stringify({...receipt,scope:"AFTER_CLOSE_ROUND_LOT_RESEARCH_ONLY",all:count(all),independent_roster_count:observedOtcRoster.size||null,matched:observedOtcRoster.size?count(matched):null,identity_ratio:observedOtcRoster.size?matched.length/observedOtcRoster.size:null,price_ratio:observedOtcRoster.size?matched.filter(r=>r.classification!=="UNKNOWN").length/observedOtcRoster.size:null,volume_ratio:observedOtcRoster.size?matched.filter(r=>r.volume!==null).length/observedOtcRoster.size:null,production_eligible:false}));
  }else console.log("CANDIDATE_TPEX_DAILY_EVIDENCE",JSON.stringify(evidence));
  
