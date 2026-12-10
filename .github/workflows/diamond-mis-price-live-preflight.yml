@@ -1,0 +1,43 @@
+name: Diamond MIS price identity read-only preflight
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/diamond-mis-price-live-preflight.yml'
+      - 'src/v6/mis-price-identity.ts'
+      - 'src/v6/stable-market-tools.ts'
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Inspect three observed anomaly symbols from fixed public MIS endpoint
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import datetime as dt, json, math, urllib.parse, urllib.request
+          from zoneinfo import ZoneInfo
+          symbols = ['1815','3105','6274']
+          url = 'https://mis.twse.com.tw/stock/api/getStockInfo.jsp?' + urllib.parse.urlencode({'ex_ch':'|'.join('otc_'+s+'.tw' for s in symbols),'json':'1','delay':'0','_':str(int(dt.datetime.now().timestamp()*1000))})
+          req = urllib.request.Request(url,headers={'Accept':'application/json,text/plain,*/*','Accept-Language':'zh-TW,zh;q=0.9,en;q=0.8','Referer':'https://mis.twse.com.tw/stock/index.jsp','User-Agent':'taistock-mcp-stable-market/1.0 (+https://github.com/keywayk09/taistock-mcp)'})
+          with urllib.request.urlopen(req,timeout=15) as response:
+              assert response.status == 200
+              body = json.loads(response.read(262144))
+          assert str(body.get('rtcode')) == '0000'
+          rows = body.get('msgArray',[])
+          assert len(rows)==3 and {str(r.get('c')) for r in rows}==set(symbols)
+          def num(v):
+              try:
+                  n=float(v)
+                  return n if math.isfinite(n) else None
+              except (ValueError,TypeError):
+                  return None
+          for r in rows:
+              fields={k:r.get(k) for k in ('c','ex','ch','d','t','tlong','z','pz','y','o','h','l','v','tv','a','b','ip','mt','ts','p','ps')}
+              z,pz,y,low,high=(num(r.get(k)) for k in ('z','pz','y','l','h'))
+              old=next((n for n in (z,pz,y) if n is not None),None)
+              print('MIS_PRICE_RAW',json.dumps(fields,ensure_ascii=False,sort_keys=True))
+              print('MIS_PRICE_DIAGNOSTIC',json.dumps({'symbol':r['c'],'legacy_close':old,'z_present':z is not None,'pz_present':pz is not None,'legacy_outside_range':old is not None and low is not None and high is not None and not low<=old<=high,'source_date':r.get('d'),'expected_date':dt.datetime.now(ZoneInfo('Asia/Taipei')).strftime('%Y%m%d')},sort_keys=True))
+          PY
