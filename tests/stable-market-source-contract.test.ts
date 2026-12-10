@@ -488,3 +488,45 @@ assert.match(misPriceSource,/const candidate=positive\(raw.z\)/);
 assert.match(stable,/normalizeMisOtcRow\(item,\s*fallback\)/);
 assert.match(stable,/RANKING_METRIC_COVERAGE_INCOMPLETE/);
 console.log("MIS observed missing trade prices, retained volume and independent coverage gates: PASS");
+
+import {createTpexMasterSessionLoader,MASTER_FRESH_MS,MASTER_MAX_AGE_MS,MASTER_RECOVERY_COOLDOWN_MS} from "../src/v6/tpex-company-master-recovery.ts";
+{
+  const initial=Date.parse("2026-12-10T11:00:00+08:00");
+  const metadata=Array.from({length:900},(_,i)=>({symbol:String(1000+i),name:"Company"+i,sector:"24"}));
+  const master={rows:metadata,source:"MOPSFIN" as const,primary_error:null};
+  const outage="MOPSFIN TPEx company master unavailable: The operation was aborted due to timeout; official relay: TPEX_MASTER_RELAY_HTTP_404; official fallback: TPEX_MASTER_JSON_HTTP_302";
+  let clock=initial,calls=0,mode:"ok"|"transport"|"identity"="ok";
+  const read=createTpexMasterSessionLoader(async date=>{
+    calls++;assert.match(date,/2026-12-1[01]/);
+    if(mode==="transport")throw Error(outage);
+    if(mode==="identity")throw Error("MOPSFIN TPEx company master unavailable: timeout; official relay: TPEX_MASTER_RELAY_SHA_MISMATCH; official fallback: TPEX_MASTER_JSON_HTTP_302");
+    return master;
+  },881,()=>clock);
+  const first=await read();assert.equal(first.cache_status,"FRESH");assert.equal(first.rows.length,900);
+  first.rows[0].name="mutation";
+  clock+=10_000;
+  const fresh=await read();assert.equal(fresh.cache_status,"REUSED");assert.equal(calls,1);assert.equal(fresh.rows[0].name,"Company0");
+  mode="transport";clock=initial+MASTER_FRESH_MS;
+  const recovered=await read();assert.equal(recovered.cache_status,"RECOVERY");assert.equal(calls,2);assert.equal(recovered.refresh_error,outage);
+  clock+=MASTER_RECOVERY_COOLDOWN_MS-1;
+  assert.equal((await read()).cache_status,"RECOVERY_COOLDOWN");assert.equal(calls,2);
+  clock=initial+MASTER_MAX_AGE_MS+1;
+  await assert.rejects(read(),/company master unavailable/);assert.equal(calls,3);
+  mode="ok";await read();mode="identity";clock+=MASTER_FRESH_MS;
+  await assert.rejects(read(),/SHA_MISMATCH/);
+  mode="transport";await assert.rejects(read(),/company master unavailable/);
+  mode="ok";clock=Date.parse("2026-12-10T23:59:30+08:00");await read();
+  mode="transport";clock=Date.parse("2026-12-11T00:00:00+08:00");await assert.rejects(read(),/company master unavailable/);
+  const cold=createTpexMasterSessionLoader(async()=>{throw Error(outage)},881,()=>initial);
+  await assert.rejects(cold(),/company master unavailable/);
+  const short=createTpexMasterSessionLoader(async()=>({...master,rows:metadata.slice(0,880)}),881,()=>initial);
+  await assert.rejects(short(),/MASTER_CACHE_IDENTITY_OR_COVERAGE/);
+  const duplicate=createTpexMasterSessionLoader(async()=>({...master,rows:[...metadata,metadata[0]]}),881,()=>initial);
+  await assert.rejects(duplicate(),/MASTER_CACHE_IDENTITY_OR_COVERAGE/);
+  let sharedCalls=0;
+  const shared=createTpexMasterSessionLoader(async()=>{sharedCalls++;await Promise.resolve();return master;},881,()=>initial);
+  await Promise.all([shared(),shared(),shared()]);assert.equal(sharedCalls,1);
+}
+assert.match(stable,/const master=await loadSharedTpexMaster\(\)/);
+assert.match(stable,/const snapshot=await loadTpexMopsMis\(master.rows\)/);
+console.log("TPEx same-session company metadata cache, bounded recovery, cold start and identity boundaries: PASS");

@@ -10,7 +10,7 @@ import {
   type Obj,
 } from "./common";
 import { probeGitHubDataRead } from "./github-user-data";
-import { loadTpexCompanyMasterWithFallback, loadTpexCompanyMasterJson, loadTpexCompanyMasterRelay, createTpexSnapshotLoader, TPEX_FALLBACK_MINIMUM } from "./tpex-company-master-recovery";
+import { loadTpexCompanyMasterWithFallback, loadTpexCompanyMasterJson, loadTpexCompanyMasterRelay, createTpexSnapshotLoader, createTpexMasterSessionLoader, TPEX_FALLBACK_MINIMUM } from "./tpex-company-master-recovery";
 import { resolveScopedMarketRankings } from "./scoped-market-ranking";
 import { aggregateMarket, regimeFromAggregate } from "./market-breadth";
 import { inspectMarketSnapshotDate, taipeiSnapshotDate } from "./market-snapshot-date";
@@ -359,20 +359,23 @@ async function loadTpexMopsMis(universe: CompanyMeta[]): Promise<MarketSnapshot>
   }
 }
 
-async function loadTpexSnapshot():Promise<MarketSnapshot>{
-  try{
-    const expectedDate=taipeiSnapshotDate();
-    const master=await loadTpexCompanyMasterWithFallback(
+const loadSharedTpexMaster=createTpexMasterSessionLoader(expectedDate=>loadTpexCompanyMasterWithFallback(
       ()=>loadCompanyMaster(MOPSFIN_TPEX_COMPANIES_CSV,"TPEx",4_000),
       ()=>loadTpexCompanyMasterJson(expectedDate,fetch,3_000),
       TPEX_FALLBACK_MINIMUM,
       ()=>loadTpexCompanyMasterRelay(expectedDate),
-    );
+    ));
+async function loadTpexSnapshot():Promise<MarketSnapshot>{
+  try{
+    const master=await loadSharedTpexMaster();
     const snapshot=await loadTpexMopsMis(master.rows);
     if(master.source!=="MOPSFIN"){
       snapshot.provider=snapshot.rows.length?master.source+"_COMPANY_MASTER_MIS_OTC":"UNAVAILABLE";
       snapshot.rows=snapshot.rows.map(row=>({...row,source:master.source+" official company master + TWSE MIS OTC quotes"}));
       snapshot.fallback_errors=[...(snapshot.fallback_errors??[]), "MOPSFIN_PRIMARY:"+master.primary_error];
+    }
+    if(master.cache_status!=="FRESH"){
+      snapshot.fallback_errors=[...(snapshot.fallback_errors??[]),"MASTER_METADATA_"+master.cache_status+":"+master.cache_age_ms+"ms",...(master.refresh_error?[master.refresh_error]:[])];
     }
     return snapshot;
   }catch(error){

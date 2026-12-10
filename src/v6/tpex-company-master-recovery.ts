@@ -114,3 +114,61 @@ export async function loadTpexCompanyMasterRelay(date=taipeiSnapshotDate(),fetch
   if(!res.ok)throw Error("TPEX_MASTER_RELAY_HTTP_"+res.status);
   return parseTpexMasterRelay(await res.json(),date);
 }
+
+/** Only company identity metadata is reused, never a market snapshot or price.
+ * Date is the Taipei fetch-session date, NOT an assertion of the publisher's
+ * publication date. Existing exact-date relay/JSON checks remain unchanged.
+ */
+type MasterResult={rows:TpexCompanyMeta[];source:"MOPSFIN"|"TPEX_RELAY"|"TPEX_OPENAPI";primary_error:string|null};
+export const MASTER_FRESH_MS=60_000;
+export const MASTER_MAX_AGE_MS=300_000;
+export const MASTER_RECOVERY_COOLDOWN_MS=30_000;
+type MasterRead=MasterResult & {cache_status:"FRESH"|"REUSED"|"RECOVERY"|"RECOVERY_COOLDOWN";cache_age_ms:number;refresh_error:string|null};
+function transportOnlyMasterFailure(error:unknown){
+  const s=error instanceof Error?error.message:String(error);
+  // Do not use prior metadata after source identity/schema/integrity rejection.
+  const prefix="MOPSFIN TPEx company master unavailable: ";
+  if(!s.startsWith(prefix))return false;
+  const parts=s.slice(prefix.length).split(/; official (?:relay|fallback): /);
+  return parts.length>=2&&parts.every(p=>/^(?:The operation was aborted due to timeout|This operation was aborted|timeout|fetch failed|network error|Failed to fetch|HTTP (?:429|5\d\d)\b.*|TPEX_MASTER_(?:RELAY|JSON)_HTTP_(?:302|404|429|5\d\d))$/i.test(p.trim()));
+}
+export function createTpexMasterSessionLoader(load:(session:string)=>Promise<MasterResult>,minimum=TPEX_FALLBACK_MINIMUM,now=Date.now){
+  type Cached={date:string;at:number;value:MasterResult;error:string|null;retryAt:number};
+  let cache:Cached|null=null;
+  let active:{date:string;promise:Promise<MasterRead>}|null=null;
+  function valid(value:MasterResult){
+    const ids=new Set(value.rows.map(r=>r.symbol));
+    return value.rows.length>=minimum&&ids.size===value.rows.length&&value.rows.every(r=>/^[1-9]\d{3}$/.test(r.symbol)&&!!r.name.trim());
+  }
+  function copy(value:MasterResult):MasterResult{return {...value,rows:value.rows.map(r=>({...r}))};}
+  function output(c:Cached,status:MasterRead["cache_status"],error:string|null=null):MasterRead{
+    return {...copy(c.value),cache_status:status,cache_age_ms:Math.max(0,now()-c.at),refresh_error:error};
+  }
+  return async ():Promise<MasterRead>=>{
+    const date=taipeiSnapshotDate(now()),t=now();
+    if(cache&&cache.date!==date)cache=null;
+    if(cache&&t-cache.at<MASTER_FRESH_MS)return output(cache,"REUSED");
+    if(cache&&cache.error&&t<cache.retryAt&&t-cache.at<=MASTER_MAX_AGE_MS)return output(cache,"RECOVERY_COOLDOWN",cache.error);
+    if(active?.date===date)return active.promise;
+    const promise=Promise.resolve().then(async()=>{
+      try{
+        const value=await load(date);
+        if(taipeiSnapshotDate(now())!==date)throw Error("MASTER_SESSION_CHANGED");
+        if(!valid(value))throw Error("MASTER_CACHE_IDENTITY_OR_COVERAGE");
+        cache={date,at:now(),value:copy(value),error:null,retryAt:0};
+        return output(cache,"FRESH");
+      }catch(error){
+        if(cache&&cache.date===date&&taipeiSnapshotDate(now())===date&&now()-cache.at<=MASTER_MAX_AGE_MS&&transportOnlyMasterFailure(error)){
+          cache.error=error instanceof Error?error.message:String(error);
+          cache.retryAt=now()+MASTER_RECOVERY_COOLDOWN_MS;
+          return output(cache,"RECOVERY",cache.error);
+        }
+        // Identity failures and expired evidence are not reusable.
+        if(cache?.date===date)cache=null;
+        throw error;
+      }
+    });
+    active={date,promise};
+    try{return await promise;}finally{if(active?.promise===promise)active=null;}
+  };
+}
