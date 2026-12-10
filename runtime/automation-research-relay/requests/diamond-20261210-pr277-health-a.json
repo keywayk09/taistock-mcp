@@ -1,0 +1,5 @@
+{
+  "schema": "AUTOMATION_RESEARCH_RELAY_REQUEST_V1",
+  "request_id": "diamond-20261210-pr277-health-a",
+  "kind": "health"
+}
