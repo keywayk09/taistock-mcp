@@ -1,5 +1,6 @@
 import {normalizeSnapshotDate,taipeiSnapshotDate} from "./market-snapshot-date.ts";
 import {parseCsv} from "./tpex-trade-status.ts";
+import type {StableSnapshotRow} from "./stable-market-tools.ts";
 
 export const TPEX_OFFICIAL_CLOSE_URL="https://www.tpex.org.tw/web/stock/aftertrading/otc_quotes_no1430/stk_wn1430_result.php?l=zh-tw&o=data&se=EW";
 const MAX_BYTES=4_000_000;
@@ -14,7 +15,7 @@ export function isTpexCloseWindow(date:string,now=Date.now()){
   const clock=new Date(now+8*3600000);
   return date===taipeiSnapshotDate(now)&&clock.getUTCDay()>0&&clock.getUTCDay()<6&&clock.getUTCHours()>=14;
 }
-type CloseEvidenceRow={symbol:string;name:string;date:string;close:number|null;open:number|null;high:number|null;low:number|null;trade_volume:number;trade_value:number;trade_count:number;status:"CLOSE_VERIFIED"|"NO_TRADE"};
+type CloseEvidenceRow={symbol:string;name:string;date:string;close:number|null;open:number|null;high:number|null;low:number|null;trade_volume:number;trade_value:number;trade_count:number;change:number|null;status:"CLOSE_VERIFIED"|"NO_TRADE"};
 /** Daily close evidence only. A valid daily row must never imply a live trade. */
 export function parseTpexOfficialClose(csv:string,date:string,requested:readonly string[]){
   if(normalizeSnapshotDate(date)!==date)throw Error("TPEX_CLOSE_EXPECTED_DATE");
@@ -24,6 +25,8 @@ export function parseTpexOfficialClose(csv:string,date:string,requested:readonly
   const headers=table.slice(0,20).map((r,i)=>({i,fields:r.map(clean)})).filter(h=>aliases.every(a=>h.fields.filter(f=>a.includes(f)).length===1));
   if(headers.length!==1)throw Error("TPEX_CLOSE_HEADER");
   const {i,fields}=headers[0],indices=aliases.map(a=>fields.findIndex(f=>a.includes(f)));
+  const changeFields=fields.flatMap((f,j)=>["漲跌","漲跌價差"].includes(f)?[j]:[]);
+  if(changeFields.length>1)throw Error("TPEX_CLOSE_CHANGE_HEADER");
   const seen=new Set<string>(),rows:CloseEvidenceRow[]=[],invalid:string[]=[];
   const unpriced_evidence:Record<string,{close:string;open:string;high:string;low:string;shares:string;value:string;trades:string}>={};
   for(const r of table.slice(i+1)){
@@ -35,13 +38,16 @@ export function parseTpexOfficialClose(csv:string,date:string,requested:readonly
     seen.add(symbol);
     if(!roster.has(symbol))continue;
     const [close,open,high,low,volume,value,trades]=[z,o,h,l,v,a,t].map(num);
+    const rawChange=changeFields.length?clean(r[changeFields[0]]??"").replace(/[－−]/g,"-").replace(/＋/g,"+"):"";
+    const magnitude=num(rawChange.replace(/^[+-]/,""));
+    const change=magnitude!==null&&/^[+-]?\d/.test(rawChange)?(rawChange.startsWith("-")?-magnitude:magnitude):null;
     if(close!==null&&open!==null&&high!==null&&low!==null&&volume!==null&&value!==null&&trades!==null&&
       low>0&&low<=Math.min(close,open)&&Math.max(close,open)<=high&&Number.isSafeInteger(volume)&&volume>0&&Number.isSafeInteger(trades)&&trades>0&&Number.isSafeInteger(value)&&value>0){
-      rows.push({symbol,name,date,close,open,high,low,trade_volume:volume,trade_value:value,trade_count:trades,status:"CLOSE_VERIFIED"});
+      rows.push({symbol,name,date,close,open,high,low,trade_volume:volume,trade_value:value,trade_count:trades,change,status:"CLOSE_VERIFIED"});
     }else{
       unpriced_evidence[symbol]={close:z,open:o,high:h,low:l,shares:v,value:a,trades:t};
       if(volume===0&&value===0&&trades===0&&[z,o,h,l].every(absent)){
-        rows.push({symbol,name,date,close:null,open:null,high:null,low:null,trade_volume:0,trade_value:0,trade_count:0,status:"NO_TRADE"});
+        rows.push({symbol,name,date,close:null,open:null,high:null,low:null,trade_volume:0,trade_value:0,trade_count:0,change:null,status:"NO_TRADE"});
       }else invalid.push(symbol);
     }
   }
@@ -66,4 +72,30 @@ export async function loadTpexOfficialClose(date:string,requested:readonly strin
   finally{await reader.cancel().catch(()=>{});reader.releaseLock();}
   const bytes=new Uint8Array(size);let offset=0;for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.length;}
   return parseTpexOfficialClose(decodeTpexOfficialClose(bytes),date,requested);
+}
+
+// Both official representations must agree; this is an independent research
+// qualification, never a live market or automated trading decision.
+export function compareTpexCompletedSession(csv:ReturnType<typeof parseTpexOfficialClose>,jsonRows:readonly StableSnapshotRow[],roster:readonly {symbol:string;name:string}[],date:string,now=Date.now()){
+  if(!isTpexCloseWindow(date,now)||csv.date!==date)throw Error("TPEX_DUAL_CLOSE_DATE_OR_WINDOW");
+  const ids=new Map(roster.map(r=>[r.symbol,r.name]));
+  if(!ids.size||ids.size!==roster.length||ids.size!==csv.requested||roster.some(r=>!r.name||!/^[1-9]\d{3}$/.test(r.symbol)))throw Error("TPEX_DUAL_CLOSE_ROSTER");
+  const byCsv=new Map(csv.rows.map(r=>[r.symbol,r]));
+  const byJson=new Map(jsonRows.map(r=>[r.symbol,r]));
+  if(byCsv.size!==csv.rows.length||byJson.size!==jsonRows.length||csv.rows.some(r=>!ids.has(r.symbol)||r.date!==date)||jsonRows.some(r=>r.market!=="TPEx"||normalizeSnapshotDate(r.last_updated)!==date||!ids.has(r.symbol)))throw Error("TPEX_DUAL_CLOSE_IDENTITY");
+  const same=(a:number|null,b:number|null)=>a!==null&&b!==null&&Number.isFinite(a)&&Number.isFinite(b)&&Math.abs(a-b)<1e-8;
+  const cleanName=(x:string)=>x.normalize("NFKC").replace(/\s/g,"");
+  const verified:string[]=[],noTrade:string[]=[],missing:string[]=[],mismatched:{symbol:string;reason:string}[]=[];
+  for(const [symbol,name] of ids){
+    const c=byCsv.get(symbol),j=byJson.get(symbol);
+    if(!c||!j){missing.push(symbol);continue;}
+    if(cleanName(c.name)!==cleanName(j.name)||cleanName(c.name)!==cleanName(name)){mismatched.push({symbol,reason:"NAME"});continue;}
+    if(c.status==="NO_TRADE"&&j.price_status==="NO_TRADE"&&j.close===null&&j.trade_volume===0&&j.trade_value===0){noTrade.push(symbol);continue;}
+    if(c.status==="CLOSE_VERIFIED"&&j.price_status==="TRADE_VERIFIED"&&j.trade_value_basis==="official"&&
+      same(c.close,j.close)&&same(c.open,j.open)&&same(c.high,j.high)&&same(c.low,j.low)&&same(c.trade_volume,j.trade_volume)&&same(c.trade_value,j.trade_value)&&same(c.change,j.change)&&
+      c.close!==null&&c.change!==null&&c.close-c.change>0&&same(c.close-c.change,j.previous_close)&&j.change_percent!==null&&same(Math.round((c.close/(c.close-c.change)-1)*10000)/100,j.change_percent)){verified.push(symbol);continue;}
+    mismatched.push({symbol,reason:"PRICE_VOLUME_VALUE_OR_CHANGE"});
+  }
+  const classified=verified.length+noTrade.length,ratio=classified/roster.length;
+  return {date,scope:"AFTER_CLOSE_RESEARCH_ONLY" as const,expected_roster_count:roster.length,verified_close:verified.length,explicit_no_trade:noTrade.length,classified,ratio,missing,mismatched,after_close_research_eligible:ratio>=0.98,intraday_eligible:false as const,decision_eligible:false as const};
 }

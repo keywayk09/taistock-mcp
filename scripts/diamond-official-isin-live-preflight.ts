@@ -5,6 +5,7 @@ import {mkdtemp,rm,readFile,mkdir,lstat} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join,resolve} from "node:path";
 import {captureIsinRoster} from "./capture-official-isin-relay.ts";
+import {loadTpexOfficialClose,compareTpexCompletedSession} from "../src/v6/tpex-official-close.ts";
 import {loadOfficialIsinSnapshot,loadIsinRelay,parseIsinRelayEnvelope,ISIN_MINIMUM,type IsinMarket} from "../src/v6/official-isin-mis.ts";
 import {loadTpexCompanyMasterRelay,parseTpexMasterRelay,type TpexCompanyMeta} from "../src/v6/tpex-company-master-recovery.ts";
 import {inspectMarketPriceQuality,isOrdinaryStock,rankingRows} from "../src/v6/mis-price-identity.ts";
@@ -236,6 +237,17 @@ const evidence=await dailyEvidence;
    const dateQuality=inspectMarketSnapshotDate(snapshot.rows,date);
    const candidateReady=rosterSource!==null&&observedOtcRoster.size>=ISIN_MINIMUM.otc&&matched.length/observedOtcRoster.size>=0.98&&unexpected.length===0&&quality.price_eligible&&quality.volume_eligible&&dateQuality.current_date_eligible;
    const ranks=Object.fromEntries((["gainers","losers","volume","value"] as const).map(metric=>[metric,rankingRows(snapshot.rows,metric,3)]));
+   // Keep both prior single-source receipts. Only an independently validated
+   // roster permits a whole-market dual-format comparison; never infer roster
+   // identity from either daily quote table.
+   if(rosterSource!==null){
+     try{
+       const roster=[...observedOtcRoster.values()];
+       const csv=await loadTpexOfficialClose(date,roster.map(r=>r.symbol));
+       const joint=compareTpexCompletedSession(csv,snapshot.rows,roster,date);
+       console.log("CANDIDATE_TPEX_DUAL_CLOSE",JSON.stringify({...joint,roster_source:rosterSource,production_eligible:false}));
+     }catch(e){console.log("CANDIDATE_TPEX_DUAL_CLOSE_UNOBSERVABLE",String(e));}
+   }else console.log("CANDIDATE_TPEX_DUAL_CLOSE_BLOCKED","INDEPENDENT_ROSTER_UNAVAILABLE");
    console.log("CANDIDATE_TPEX_DAILY_FULL_SNAPSHOT",JSON.stringify({date,source:snapshot.provider,roster_source:rosterSource,candidate_ready:candidateReady,missing,unexpected:observedOtcRoster.size?unexpected:null,price_quality:quality,date_quality:dateQuality,ranks,production_eligible:false}));
    console.log("CANDIDATE_TPEX_DAILY_EVIDENCE",JSON.stringify({...receipt,scope:"AFTER_CLOSE_ROUND_LOT_RESEARCH_ONLY",roster_source:rosterSource,all:count(all),independent_roster_count:observedOtcRoster.size||null,matched:observedOtcRoster.size?count(matched):null,identity_ratio:observedOtcRoster.size?matched.length/observedOtcRoster.size:null,price_ratio:observedOtcRoster.size?matched.filter(r=>r.classification!=="UNKNOWN").length/observedOtcRoster.size:null,volume_ratio:observedOtcRoster.size?matched.filter(r=>r.volume!==null).length/observedOtcRoster.size:null,production_eligible:false}));
  }else console.log("CANDIDATE_TPEX_DAILY_EVIDENCE",JSON.stringify(evidence));

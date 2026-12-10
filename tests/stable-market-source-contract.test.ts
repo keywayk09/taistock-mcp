@@ -670,3 +670,22 @@ assert.match(entry,/full_market_scan_authorized_extension: "EXACT_DATE_TWSE_ISIN
 
 assert.match(stable,/expected_roster_count: universe.length/);
 console.log("Combined legacy and ISIN roster denominator: PASS");
+
+import {compareTpexCompletedSession} from "../src/v6/tpex-official-close.ts";
+{
+ const date="2026-12-10",after=Date.parse(date+"T06:00:00Z");
+ const roster=[{symbol:"1815",name:"富喬"},{symbol:"3115",name:"富榮綱"}];
+ const header="資料日期,代號,名稱,收盤,漲跌,開盤,最高,最低,成交股數,成交金額,成交筆數\n";
+ const csv=parseTpexOfficialClose(header+"115/12/10,1815,富喬,113,+3,116,118.5,112,1000,113000,1\n115/12/10,3115,富榮綱,----,----,----,----,----,0,0,0\n",date,roster.map(x=>x.symbol));
+ const trade:import("../src/v6/stable-market-tools.ts").StableSnapshotRow={market:"TPEx",symbol:"1815",name:"富喬",sector:"",open:116,high:118.5,low:112,close:113,previous_close:110,change:3,change_percent:2.73,trade_volume:1000,trade_value:113000,last_updated:date,source:"official JSON",trade_value_basis:"official",price_status:"TRADE_VERIFIED"};
+ const zero:typeof trade={...trade,symbol:"3115",name:"富榮綱",open:null,high:null,low:null,close:null,previous_close:null,change:null,change_percent:null,trade_volume:0,trade_value:0,trade_value_basis:"no_trade",price_status:"NO_TRADE"};
+ const pass=compareTpexCompletedSession(csv,[trade,zero],roster,date,after);
+ assert.equal(pass.ratio,1);assert.equal(pass.after_close_research_eligible,true);assert.equal(pass.intraday_eligible,false);assert.equal(pass.decision_eligible,false);
+ const mismatch=compareTpexCompletedSession(csv,[{...trade,change:2},zero],roster,date,after);
+ assert.equal(mismatch.ratio,0.5);assert.equal(mismatch.after_close_research_eligible,false);
+ assert.equal(compareTpexCompletedSession(csv,[trade],roster,date,after).ratio,0.5);
+ assert.equal(compareTpexCompletedSession(csv,[trade,{...zero,name:"Wrong"}],roster,date,after).mismatched[0].reason,"NAME");
+ assert.throws(()=>compareTpexCompletedSession(csv,[trade,{...zero,last_updated:"2026-12-09"}],roster,date,after),/IDENTITY/);
+ assert.throws(()=>compareTpexCompletedSession(csv,[trade,zero],roster,date,after-1),/WINDOW/);
+}
+console.log("TPEx dual official representation signed change, volume, value, roster identity and after-close isolation: PASS");
