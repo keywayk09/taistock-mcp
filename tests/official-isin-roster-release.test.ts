@@ -53,3 +53,30 @@ try{
 }finally{await rm(staging,{recursive:true,force:true});}
 console.log("Actual compact writer temporary capture, byte readback, retention and no invalid publish: PASS");
 
+
+import {createPublishedRosterHealthReader} from "../src/v6/published-roster-health.ts";
+{
+ let time=fixtureNow, calls={tse:0,otc:0}, listedReady=false;
+ const fullListed={...listedRoster,rows:Array.from({length:ISIN_MINIMUM.tse},(_,i)=>({...listedRoster.rows[0],symbol:String(1000+i),isin:"TW000"+String(1000+i)+"001"}))};
+ const read=createPublishedRosterHealthReader(async(m,d)=>{
+  calls[m]++;
+  if(m==="tse"&&!listedReady)throw Error("ISIN_RELAY_HTTP_404");
+  const source=m==="tse"?fullListed:large;
+  const e=await createIsinRelayEnvelope({...source,publication_date:d},undefined,time);
+  return parseIsinRelayEnvelope(e,m,d,undefined,time);
+ },()=>time);
+ const [partial,shared]=await Promise.all([read(),read()]);
+ assert.equal(partial.status,"PARTIAL");assert.equal(partial.markets[0].rows,0);assert.equal(partial.markets[1].rows,881);
+ assert.equal(shared.markets[1].cache_status,"SHARED_INFLIGHT");assert.deepEqual(calls,{tse:1,otc:1});
+ assert.equal((await read()).markets[1].cache_status,"REUSED");assert.deepEqual(calls,{tse:1,otc:1});
+ listedReady=true;time+=30_001;
+ const recovered=await read();assert.equal(recovered.ready,true);assert.equal(recovered.decision_eligible,false);assert.equal(recovered.price_eligible,false);assert.deepEqual(calls,{tse:2,otc:2});
+ const newIsolate=createPublishedRosterHealthReader(async()=>{throw Error("COLD_START_RELAY_UNAVAILABLE")},()=>time);
+ assert.equal((await newIsolate()).ready,false);
+ const wrong=createPublishedRosterHealthReader(async(m,d)=>({...large,market:m,publication_date:d,source:"OFFICIAL_HTML"}),()=>time);
+ assert.equal((await wrong()).status,"UNAVAILABLE");
+ let tick=fixtureNow;
+ const rollover=createPublishedRosterHealthReader(async(m,d)=>{tick=fixtureNow+86400000;return {...large,market:m,publication_date:d,source:"VERIFIED_RELAY"}},()=>tick);
+ assert.equal((await rollover()).ready,false);
+ console.log("Published roster Worker consumer partial, shared read, recovery, cold isolate, source and rollover gates: PASS");
+}
