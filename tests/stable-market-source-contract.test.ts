@@ -618,7 +618,13 @@ import {parseTpexTradeStatus,loadTpexTradeStatus,TPEX_TRADE_STATUS_URL} from "..
   assert.equal(stale.rows.length,3);assert.equal(stale.trade_status_date,null);
   let neverCalled=0;
   const down=await loadMisRowsWithIdentityRecovery([codes],2,async()=>{throw new DOMException("timeout","TimeoutError");},norm,"otc",date,()=>0,async()=>{neverCalled++;return evidence;});
-  assert.equal(down.calls,1);assert.equal(neverCalled,0);
+  // A single transient transport failure retains the existing one bounded retry.
+  assert.equal(down.calls,2);assert.equal(down.rows.length,0);assert.equal(down.errors.length,1);assert.equal(neverCalled,0);
+  // Four failed initial batches are a broad outage, not a missing-symbol repair.
+  const broadBatches=[["3624"],["4804"],["4805"],["6274"]];
+  const broad=await loadMisRowsWithIdentityRecovery(broadBatches,2,async()=>{throw new DOMException("timeout","TimeoutError");},norm,"otc",date,()=>0,async()=>{neverCalled++;return evidence;});
+  assert.equal(broad.calls,4);assert.equal(broad.rows.length,0);assert.equal(broad.errors.length,4);
+  assert.deepEqual(broad.remaining,broadBatches.flat());assert.equal(neverCalled,0);
   let clock=0;
   const late=await loadMisRowsWithIdentityRecovery([codes],2,async()=>[q("3624")],norm,"otc",date,()=>clock,async()=>{clock=13_000;return evidence;});
   assert.equal(late.calls,1);assert.deepEqual(late.official_suspended_missing,["4804"]);assert.deepEqual(late.unknown_missing,["4805"]);
