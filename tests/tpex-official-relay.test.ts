@@ -339,8 +339,10 @@ console.log("TPEx watchdog partial exact-date publication and monotonic retentio
   assert.equal(result.status,0,result.stderr);
   assert.match(result.stdout,/11\/11 PASS/);
   assert.match(dailyRelay,/TPEX_RELAY_TRADE_DATE=' \+ trade_date/);
-  assert.match(dailyRelay,/capture-tpex-company-master-relay\.py .*"\$TPEX_RELAY_TRADE_DATE"/);
+  assert.doesNotMatch(dailyRelay,/capture-tpex-company-master-relay\.py .*"\$TPEX_RELAY_TRADE_DATE"/);
+  assert.match(dailyRelay,/python3 scripts\/capture-tpex-company-master-relay\.py \/tmp\/tpex-relay-build\/data\/market-data\/tpex-relay\s*\n/);
+  assert.match(read("scripts/capture-tpex-company-master-relay.py"),/day = master_publication_day\(\)/);
   assert.match(dailyRelay,/day = dt\.date\.fromisoformat\(os\.environ\['TPEX_RELAY_TRADE_DATE'\]\)/);
   assert.match(read("scripts/capture-tpex-company-master-relay.py"),/day = dt\.date\.fromisoformat\(sys\.argv\[2\]\)/);
-  console.log("TPEx delayed relay completed-weekday resolver 11/11 and single-date propagation: PASS");
+  console.log("TPEx delayed relay completed-weekday resolver 11/11; independent master date and chip report date: PASS");
 }
