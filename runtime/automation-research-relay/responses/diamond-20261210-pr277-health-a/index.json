@@ -1,0 +1,14 @@
+{
+  "schema": "AUTOMATION_RESEARCH_RELAY_RESPONSE_V1",
+  "relay_version": "automation-research-github-relay/v2.1.0",
+  "request_schema": "AUTOMATION_RESEARCH_RELAY_REQUEST_V1",
+  "request_id": "diamond-20261210-pr277-health-a",
+  "request_kind": "health",
+  "request_sha256": "88c941e9d9b67589f8ec28c1581a34336a548c43f8b36a1db9ca2f3128b38be8",
+  "generated_at_utc": "2026-12-10T03:33:57.704Z",
+  "bridge_base_id": "taistock-mcp-production-automation-research",
+  "read_only": true,
+  "writer_routes": false,
+  "status": "PASS",
+  "file": "health.json"
+}
