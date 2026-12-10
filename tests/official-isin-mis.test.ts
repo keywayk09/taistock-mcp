@@ -90,3 +90,42 @@ try{
   assert.equal(await readFile(path,"utf8"),bytes);
 }finally{await rm(staging,{recursive:true,force:true});}
 console.log("Actual compact writer temporary capture, byte readback, retention and no invalid publish: PASS");
+
+import {ISIN_MIS_CONCURRENCY,ISIN_MIS_FIRST_TIMEOUT_MS,ISIN_MIS_RETRY_TIMEOUT_MS} from "../src/v6/official-isin-mis.ts";
+// Exact market label observed on the official listed ISIN page in run 48471288249.
+const innovation=parseOfficialIsin(page(line("2330","TW0002330008","上市")+line("1234","TW0001234001","上市臺灣創新板")),"tse",date,2);
+assert.equal(innovation.rows.length,2);
+assert.equal(innovation.rows[0].market_label,"上市臺灣創新板");
+assert.throws(()=>parseOfficialIsin(page(line("1234","TW0001234001","上市臺灣創新板")),"otc",date,1),/MARKET_LABEL/);
+{
+  const full={...large,rows:Array.from({length:900},(_,i)=>({...roster.rows[0],symbol:String(1000+i),isin:"TW000"+String(1000+i)+"001"}))};
+  let active=0,peak=0,calls=0;
+  const result=await loadIsinMisRows(full,async(m,c,timeout)=>{
+    calls++;active++;peak=Math.max(peak,active);
+    try{assert.equal(c.length,100);assert.equal(timeout,ISIN_MIS_FIRST_TIMEOUT_MS);
+      await new Promise<void>(resolve=>setTimeout(resolve,1));
+      return c.map(x=>({...row,c:x,ex:m}));
+    }finally{active--;}
+  });
+  assert.equal(calls,9);assert.equal(peak,ISIN_MIS_CONCURRENCY);
+  assert.equal(result.rows.length,900);assert.deepEqual(result.errors,[]);
+  let outageCalls=0;
+  const outage=await loadIsinMisRows(full,async(m,c,timeout)=>{
+    outageCalls++;assert.equal(timeout,ISIN_MIS_FIRST_TIMEOUT_MS);
+    if(c[0]==="1600")return c.map(x=>({...row,c:x,ex:m}));
+    throw new DOMException("timed out","TimeoutError");
+  });
+  assert.equal(outageCalls,9,"do not repeat the market during broad outage");
+  assert.equal(outage.rows.length,100);
+  assert.match(outage.errors.join(","),/MIS_IDENTITY_COVERAGE:100\/900/);
+  const attempts=new Map<string,number>();
+  const recovered=await loadIsinMisRows(full,async(m,c,timeout)=>{
+    const key=c[0],n=(attempts.get(key)??0)+1;attempts.set(key,n);
+    if(key==="1000"&&n===1){assert.equal(timeout,ISIN_MIS_FIRST_TIMEOUT_MS);throw new DOMException("timed out","TimeoutError");}
+    assert.equal(timeout,n===1?ISIN_MIS_FIRST_TIMEOUT_MS:ISIN_MIS_RETRY_TIMEOUT_MS);
+    return c.map(x=>({...row,c:x,ex:m}));
+  });
+  assert.equal([...attempts.values()].reduce((a,b)=>a+b,0),10);
+  assert.equal(recovered.rows.length,900);assert.deepEqual(recovered.errors,[]);
+}
+console.log("Observed Taiwan Innovation Board label and bounded MIS concurrency/transport/no broad retries: PASS");

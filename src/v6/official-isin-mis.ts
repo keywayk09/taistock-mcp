@@ -1,5 +1,5 @@
 import { normalizeSnapshotDate } from "./market-snapshot-date.ts";
-import { loadMisBatchesWithRecovery } from "./mis-batch-recovery.ts";
+import { loadMisBatchesWithRecovery, MIS_FIRST_TIMEOUT_MS, MIS_RETRY_TIMEOUT_MS, MIS_SPLIT_TIMEOUT_MS } from "./mis-batch-recovery.ts";
 import { resolveMisPriceIdentity, isOrdinaryStock } from "./mis-price-identity.ts";
 import type { MarketSnapshot, StableSnapshotRow } from "./stable-market-tools.ts";
 
@@ -10,7 +10,19 @@ export const ISIN_ROOT="https://isin.twse.com.tw/isin/C_public.jsp?strMode=";
 export const ISIN_MINIMUM={tse:1065,otc:881} as const;
 export const ISIN_MAX_BYTES=12_000_000;
 export const ISIN_COMPLETENESS=0.98;
-const labels={tse:new Set(["上市","創新板","上市創新板","創新板上市","上市(創新板)","上市（創新板）"]),otc:new Set(["上櫃"])};
+// Candidate live evidence: 8/9 100-symbol batches timed out under 5s.
+// Reduce concurrency without increasing request count or retry budget.
+export const ISIN_MIS_CONCURRENCY=2;
+export const ISIN_MIS_FIRST_TIMEOUT_MS=8_000;
+export const ISIN_MIS_RETRY_TIMEOUT_MS=8_000;
+export const ISIN_MIS_SPLIT_TIMEOUT_MS=6_000;
+function candidateMisTimeout(timeout:number){
+  if(timeout===MIS_FIRST_TIMEOUT_MS)return ISIN_MIS_FIRST_TIMEOUT_MS;
+  if(timeout===MIS_RETRY_TIMEOUT_MS)return ISIN_MIS_RETRY_TIMEOUT_MS;
+  if(timeout===MIS_SPLIT_TIMEOUT_MS)return ISIN_MIS_SPLIT_TIMEOUT_MS;
+  throw Error("ISIN_MIS_UNKNOWN_PHASE");
+}
+const labels={tse:new Set(["上市","上市臺灣創新板","創新板","上市創新板","創新板上市","上市(創新板)","上市（創新板）"]),otc:new Set(["上櫃"])};
 function cell(v:string){
   return v.replace(/<[^>]*>/g," ").replace(/&nbsp;|&#160;|&#xA0;/gi," ").replace(/&amp;/g,"&").replace(/\s+/g," ").trim();
 }
@@ -165,7 +177,7 @@ export async function fetchOfficialMis(market:IsinMarket,codes:string[],timeoutM
 export async function loadIsinMisRows(roster:IsinRoster,load=(market:IsinMarket,codes:string[],timeout:number)=>fetchOfficialMis(market,codes,timeout)){
   const batches:string[][]=[];for(let i=0;i<roster.rows.length;i+=100)batches.push(roster.rows.slice(i,i+100).map(x=>x.symbol));
   if(batches.length>15)throw Error("ISIN_MIS_REQUEST_BUDGET");
-  const out=await loadMisBatchesWithRecovery<Raw>(batches,3,(codes,timeout)=>load(roster.market,codes,timeout));
+  const out=await loadMisBatchesWithRecovery<Raw>(batches,ISIN_MIS_CONCURRENCY,(codes,timeout)=>load(roster.market,codes,candidateMisTimeout(timeout)));
   const raw=[...out.partialRows];const errors:string[]=[];
   out.results.forEach((r,i)=>{if(r.status==="fulfilled")raw.push(...r.value);else errors.push("MIS_BATCH_"+(i+1)+":"+String(r.reason));});
   const quality=inspectIsinMisRows(raw,roster);
