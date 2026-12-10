@@ -144,8 +144,7 @@ async function relayTradeDate(requestedTradeDate?: string, fetcher: typeof fetch
   return String(latest.trade_date);
 }
 
-async function getRelayDataset(dataset: RelayDataset, requestedTradeDate?: string, fetcher: typeof fetch = fetch) {
-  const tradeDate = await relayTradeDate(requestedTradeDate, fetcher);
+async function loadRelayManifest(tradeDate: string, fetcher: typeof fetch): Promise<RelayManifest> {
   const base = `${RELAY_ROOT}/${tradeDate}`;
   const manifestText = await fetchText(`${base}/manifest.json`, "TPEX_RELAY_MANIFEST", {
     headers: { Accept: "application/json", "User-Agent": BROWSER_USER_AGENT },
@@ -160,8 +159,17 @@ async function getRelayDataset(dataset: RelayDataset, requestedTradeDate?: strin
   if (manifest.trade_date !== tradeDate) throw new Error(`TPEX_RELAY_trade_date_mismatch:${manifest.trade_date}`);
   if (manifest.source_owner !== "TPEx") throw new Error(`TPEX_RELAY_source_owner_mismatch:${String(manifest.source_owner)}`);
 
+  return manifest;
+}
+
+async function getRelayDataset(dataset: RelayDataset, requestedTradeDate?: string, fetcher: typeof fetch = fetch, verifiedManifest?: RelayManifest) {
+  const tradeDate = await relayTradeDate(requestedTradeDate, fetcher);
+  const base = `${RELAY_ROOT}/${tradeDate}`;
+  const manifest = verifiedManifest ?? await loadRelayManifest(tradeDate, fetcher);
+  if (manifest.trade_date !== tradeDate) throw new Error("TPEX_RELAY_trade_date_mismatch");
   const meta = manifest.datasets?.[dataset];
   if (!meta) throw new Error(`TPEX_RELAY_dataset_missing:${dataset}`);
+  if (meta.file !== `${dataset}.json`) throw new Error(`TPEX_RELAY_filename_mismatch:${dataset}`);
   if (meta.source_date !== tradeDate) throw new Error(`TPEX_RELAY_source_date_mismatch:${dataset}:${meta.source_date}`);
   if (!Number.isFinite(Number(meta.row_count)) || Number(meta.row_count) <= 0) throw new Error(`TPEX_RELAY_row_count_invalid:${dataset}`);
   if (!/^[0-9a-f]{64}$/i.test(String(meta.sha256 ?? ""))) throw new Error(`TPEX_RELAY_sha_invalid:${dataset}`);
@@ -184,6 +192,28 @@ async function getRelayDataset(dataset: RelayDataset, requestedTradeDate?: strin
   }
   requireEveryRowRequestedDate(body, tradeDate, "TPEX_RELAY_" + dataset);
   return body;
+}
+
+/** Read only already-published exact-date historical relay evidence. No live
+ * TPEx requests, no canonical write, no prior-day substitution. One manifest
+ * for the independently validated margin and paired SBL layers. */
+export async function getTpexVerifiedRelayCreditHistory(tradeDate: string, wants: {margin: boolean; sbl: boolean}, fetcher: typeof fetch = fetch) {
+  const manifest = await loadRelayManifest(tradeDate, fetcher);
+  const [margin, sbl] = await Promise.allSettled([
+    wants.margin ? getRelayDataset("margin", tradeDate, fetcher, manifest) : Promise.resolve(null),
+    wants.sbl ? Promise.all([
+      getRelayDataset("sbl_balance", tradeDate, fetcher, manifest),
+      getRelayDataset("sbl_volume", tradeDate, fetcher, manifest),
+    ]).then(([balance, volume]) => ({balance, volume})) : Promise.resolve(null),
+  ]);
+  return {
+    margin: margin.status === "fulfilled" ? margin.value : null,
+    sbl: sbl.status === "fulfilled" ? sbl.value : null,
+    errors: [
+      ...(margin.status === "rejected" ? ["margin:" + String(margin.reason)] : []),
+      ...(sbl.status === "rejected" ? ["sbl:" + String(sbl.reason)] : []),
+    ],
+  };
 }
 
 function rocDate(tradeDate: string) {

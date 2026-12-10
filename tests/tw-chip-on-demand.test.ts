@@ -285,4 +285,50 @@ import { runFamilyCreditSblQueryFastPath, resetTwCreditSblFastPathCacheForTests 
   assert.equal(broken.layers.margin_short.current_status,"READY");
   assert.match(broken.layers.sbl_short_sale.current_error,/TPEX_SBL_PAIR_ALL_TRANSPORTS_FAILED/);
   console.log("Credit fast path exact-date TPEx recovery, completed-session candidate and isolated failures: PASS");
+  // Historical relay fixtures are synthetic, not live published totals.
+  resetTwCreditSblFastPathCacheForTests();
+  mode="relay";
+  const sessions=["2026-12-03","2026-12-04","2026-12-07","2026-12-08",day];
+  const historicalRequests:string[]=[];
+  let badHistory=false;
+  const recoveryFetcher:typeof fetch=async(input,init)=>{
+    const url=String(input);
+    const match=url.match(/\/tpex-relay\/(2026-12-\d{2})\/([^/]+)$/);
+    if(!match || match[1]===day)return fetcher(input,init);
+    const d=match[1],file=match[2];
+    historicalRequests.push(d+"/"+file);
+    const historicalPayloads:Record<string,string>={
+      margin:JSON.stringify([{...margin,Date:d}]),
+      sbl_balance:JSON.stringify([{...balance,Date:d}]),
+      sbl_volume:JSON.stringify([{...volume,Date:d}]),
+    };
+    if(file==="manifest.json")return jsonResponse({schema:"TPEX_OFFICIAL_RELAY_V2",trade_date:d,source_owner:"TPEx",datasets:Object.fromEntries(Object.entries(historicalPayloads).map(([k,p])=>[k,{source_date:d,row_count:1,sha256:createHash("sha256").update(p).digest("hex"),file:k+".json"}]))});
+    const p=historicalPayloads[file.replace(".json","")];
+    if(!p)return new Response("missing",{status:404});
+    return new Response(badHistory&&d==="2026-12-04"&&file==="sbl_volume.json"?p.replace('"SBLVolume":17','"SBLVolume":18'):p);
+  };
+  const historyDeps={...deps,fetcher:recoveryFetcher,window_resolver:async(x:{as_of:string;trading_days:number})=>{
+    const dates=sessions.slice(-x.trading_days);
+    return {start_date:dates[0],end_date:x.as_of,trading_days:x.trading_days,trading_dates:dates};
+  }};
+  const historyRequest={...request,query:"融資融券 借券賣出 5日"};
+  const recoveredHistory:any=await runFamilyCreditSblQueryFastPath({} as Env,historyRequest,historyDeps);
+  assert.equal(recoveredHistory.layers.margin_short.windows["5D"].status,"READY");
+  assert.equal(recoveredHistory.layers.sbl_short_sale.windows["5D"].status,"READY");
+  assert.deepEqual(recoveredHistory.layers.sbl_short_sale.rows.map((x:any)=>x.trade_date),sessions);
+  assert.equal(recoveredHistory.layers.sbl_short_sale.latest.trade_date,day);
+  assert.equal(recoveredHistory.layers.sbl_short_sale.rows[0].source,"TPEX_VERIFIED_RELAY_HISTORY_SBL");
+  assert.equal(historicalRequests.length,16,"four prior sessions, one manifest and three files each");
+  assert.equal(recoveredHistory.history_context.verified_relay_history.errors.length,0);
+  await runFamilyCreditSblQueryFastPath({} as Env,historyRequest,historyDeps);
+  assert.equal(historicalRequests.length,16,"verified historical payloads reused");
+  resetTwCreditSblFastPathCacheForTests();
+  badHistory=true;
+  const partial:any=await runFamilyCreditSblQueryFastPath({} as Env,historyRequest,historyDeps);
+  assert.equal(partial.layers.margin_short.windows["5D"].status,"READY");
+  assert.equal(partial.layers.sbl_short_sale.windows["5D"].status,"PARTIAL");
+  assert.equal(partial.layers.sbl_short_sale.windows["5D"].observed_days,4);
+  assert.equal(partial.layers.sbl_short_sale.latest.trade_date,day);
+  assert.match(partial.history_context.verified_relay_history.errors.join(";"),/2026-12-04:.*sha_mismatch/);
+  console.log("Bounded OTC credit history relay, five-session recovery, cache and independent hash rejection: PASS");
 }

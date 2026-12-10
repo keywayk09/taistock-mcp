@@ -13,7 +13,7 @@ import {
 } from "./tw-market-data.ts";
 import { normalizeTwseMiMargnOfficial } from "./twse-mi-margin-official.ts";
 import { resolveTwseTradingWindowStart } from "./twse-trading-calendar-on-demand.ts";
-import { getTpexMarginPayload, getTpexSblPayload } from "./tpex-cloudflare-transport.ts";
+import { getTpexMarginPayload, getTpexSblPayload, getTpexVerifiedRelayCreditHistory } from "./tpex-cloudflare-transport.ts";
 
 export const TW_CREDIT_SBL_QUERY_FAST_PATH_VERSION = "tw-credit-sbl-query-fast-path/v1.0.0";
 export type CreditSblWindowDays = 1 | 5 | 10 | 20 | 60;
@@ -48,7 +48,7 @@ type CurrentLayer<T> = {
   error: string | null;
 };
 
-type WindowResolver = (input: { as_of: string; trading_days: number }) => Promise<{ start_date: string; end_date: string; trading_days: number }>;
+type WindowResolver = (input: { as_of: string; trading_days: number }) => Promise<{ start_date: string; end_date: string; trading_days: number; trading_dates?: string[] }>;
 
 type FastPathDeps = {
   fetcher?: typeof fetch;
@@ -439,7 +439,7 @@ export async function runFamilyCreditSblQueryFastPath(
   const windows = extractWindows(input.query);
   const windowDefs = await Promise.all(windows.map(async (days) => {
     const range = await resolveWindow({ as_of: resolvedAsOf, trading_days: days });
-    return { days, start_date: range.start_date, end_date: range.end_date };
+    return { days, start_date: range.start_date, end_date: range.end_date, trading_dates: range.trading_dates };
   }));
   const earliest = windowDefs.reduce((min, item) => item.start_date < min ? item.start_date : min, resolvedAsOf);
   const historyReader = deps.history_reader ?? ((value) => readOfficialHistory(env, value));
@@ -491,8 +491,51 @@ export async function runFamilyCreditSblQueryFastPath(
     lendingCurrent = await lending();
   }
 
-  const marginRows = uniqueByDate([...history.margin, ...(marginCurrent?.row ? [marginCurrent.row] : [])]);
-  const sblRows = uniqueByDate([...history.sbl_short_sale, ...(sblCurrent?.row ? [sblCurrent.row] : [])]);
+  // Recover only the four most recent missing historical sessions from the
+  // existing verified relay. Never promote this evidence to the current date.
+  // No broad 60-day fetch fan-out, no official endpoint retries, no writes.
+  const recoveredMargin: MarginRow[] = [];
+  const recoveredSbl: SblShortSaleRow[] = [];
+  const relayHistoryErrors: string[] = [];
+  const relayHistoryDatasets: string[] = [];
+  const requestedHistoryDates = market === "otc"
+    ? (windowDefs.find(w => w.days >= 5)?.trading_dates ?? [])
+      .filter(date => date < resolvedAsOf && date >= earliest).slice(-4)
+    : [];
+  const missingDates = [...new Set(requestedHistoryDates)].filter(date =>
+    (wants.margin && !exactRow(history.margin, date)) || (wants.sbl && !exactRow(history.sbl_short_sale, date)));
+  // Cap concurrency at two sessions; one manifest and at most three files per session.
+  for (let i = 0; i < missingDates.length; i += 2) {
+    await Promise.all(missingDates.slice(i, i + 2).map(async date => {
+      const needMargin = wants.margin && !exactRow(history.margin, date);
+      const needSbl = wants.sbl && !exactRow(history.sbl_short_sale, date);
+      try {
+        const key = `tpex-credit-history|${date}|${Number(needMargin)}${Number(needSbl)}`;
+        const now = Date.now();
+        for (const [k, value] of rawCache) if (k.startsWith("tpex-credit-history|") && value.expires_at <= now) rawCache.delete(k);
+        const oldKeys = [...rawCache.keys()].filter(k => k.startsWith("tpex-credit-history|"));
+        if (!rawCache.has(key) && oldKeys.length >= 16) rawCache.delete(oldKeys[0]);
+        const result = await fetchJsonCached(key, countedFetcher, () => getTpexVerifiedRelayCreditHistory(date, {margin:needMargin,sbl:needSbl}, countedFetcher)) as Awaited<ReturnType<typeof getTpexVerifiedRelayCreditHistory>>;
+        relayHistoryErrors.push(...result.errors.map(error => date + ":" + error));
+        if (result.margin) {
+          const row = normalizeTpexMargin(result.margin, date).find(r => r.symbol === symbol && r.trade_date === date);
+          if (row) {
+            recoveredMargin.push({...row, source:"TPEX_VERIFIED_RELAY_HISTORY_MARGIN"});
+            relayHistoryDatasets.push(date + ":margin");
+          }
+        }
+        if (result.sbl) {
+          const row = normalizeTpexSblShortSale(result.sbl.balance, result.sbl.volume, date).find(r => r.symbol === symbol && r.trade_date === date);
+          if (row) {
+            recoveredSbl.push({...row, source:"TPEX_VERIFIED_RELAY_HISTORY_SBL"});
+            relayHistoryDatasets.push(date + ":sbl_pair");
+          }
+        }
+      } catch (error) { relayHistoryErrors.push(date + ":" + String(error)); }
+    }));
+  }
+  const marginRows = uniqueByDate([...history.margin, ...recoveredMargin, ...(marginCurrent?.row ? [marginCurrent.row] : [])]);
+  const sblRows = uniqueByDate([...history.sbl_short_sale, ...recoveredSbl, ...(sblCurrent?.row ? [sblCurrent.row] : [])]);
   const lendingRows = uniqueByDate([...history.securities_lending, ...(lendingCurrent?.row ? [lendingCurrent.row] : [])]);
   const marginWindows = Object.fromEntries(windowDefs.map((window) => [`${window.days}D`, buildMarginWindow(marginRows, window.start_date, window.end_date, window.days)]));
   const sblWindows = Object.fromEntries(windowDefs.map((window) => [`${window.days}D`, buildSblWindow(sblRows, window.start_date, window.end_date, window.days)]));
@@ -555,6 +598,7 @@ export async function runFamilyCreditSblQueryFastPath(
       range_start: earliest,
       range_end: resolvedAsOf,
       datasets: history.datasets,
+      verified_relay_history: {requested_dates: missingDates, datasets:relayHistoryDatasets.sort(), errors:relayHistoryErrors.sort(), persistence:"NONE", max_prior_sessions:4},
       margin_rows: marginRows.length,
       sbl_rows: sblRows.length,
       lending_rows: lendingRows.length,
