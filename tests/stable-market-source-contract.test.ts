@@ -102,7 +102,7 @@ console.log("TPEx bounded retry and source error retention: PASS");
 
 
 import { resolveScopedMarketRankings } from "../src/v6/scoped-market-ranking.ts";
-assert.match(stable, /resolveScopedMarketRankings\(markets, MIN_COVERAGE, loader/);
+assert.match(stable, /resolveScopedMarketRankings\(markets, MIN_COVERAGE, async market=>\{\s*const snapshot=await loader\(market\);\s*qualityByMarket.set\(market,inspectMarketPriceQuality\(snapshot.rows\)\);\s*return snapshot;/);
 assert.match(stable, /await loadScopedMarketRankings\(markets, ranking, top_n\)/);
 {
   const calls: string[] = [];
@@ -482,7 +482,9 @@ import {normalizeMisOtcRow,rankingRows} from "../src/v6/mis-price-identity.ts";
   assert.equal(rankingRows(validRows,"value",3).length,0);
   assert.equal(aggregateMarket(validRows).stocks,0);
 }
-assert.doesNotMatch(stable,/numberValue\(raw.z\)\s*\?\?\s*numberValue\(raw.pz\)/);
+const misPriceSource=readFileSync("src/v6/mis-price-identity.ts","utf8");
+assert.doesNotMatch(stable+misPriceSource,/numberValue\(raw.z\)\s*\?\?\s*numberValue\(raw.pz\)/);
+assert.match(misPriceSource,/const candidate=positive\(raw.z\)/);
 assert.match(stable,/normalizeMisOtcRow\(item,\s*fallback\)/);
 assert.match(stable,/RANKING_METRIC_COVERAGE_INCOMPLETE/);
 console.log("MIS observed missing trade prices, retained volume and independent coverage gates: PASS");
