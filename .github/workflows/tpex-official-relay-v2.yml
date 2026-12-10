@@ -416,6 +416,15 @@ jobs:
           # Do not pass TPEX_RELAY_TRADE_DATE; the writer validates both official sources.
           python3 scripts/capture-tpex-company-master-relay.py /tmp/tpex-relay-build/data/market-data/tpex-relay
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Capture compact exact-date ISIN rosters in existing relay
+        shell: bash
+        run: |
+          node --experimental-strip-types scripts/capture-official-isin-relay.ts /tmp/tpex-relay-build/data/market-data/tpex-relay
+
       - name: Publish relay cache branch
         shell: bash
         run: |

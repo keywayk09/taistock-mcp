@@ -4,8 +4,8 @@ import { resolveMisPriceIdentity, isOrdinaryStock } from "./mis-price-identity.t
 import type { MarketSnapshot, StableSnapshotRow } from "./stable-market-tools.ts";
 
 export type IsinMarket = "tse"|"otc";
-export type IsinCompany = {symbol:string;name:string;sector:string;isin:string};
-export type IsinRoster = {market:IsinMarket;publication_date:string;rows:IsinCompany[]};
+export type IsinCompany = {symbol:string;name:string;sector:string;isin:string;listing_date:string;market_label:string;cfi:string};
+export type IsinRoster = {market:IsinMarket;publication_date:string;rows:IsinCompany[];source?:"OFFICIAL_HTML"|"VERIFIED_RELAY"};
 export const ISIN_ROOT="https://isin.twse.com.tw/isin/C_public.jsp?strMode=";
 export const ISIN_MINIMUM={tse:1065,otc:881} as const;
 export const ISIN_MAX_BYTES=12_000_000;
@@ -36,12 +36,12 @@ export function parseOfficialIsin(html:string,market:IsinMarket,date:string,mini
     const isin=cells[1];
     if(!/^[A-Z]{2}[A-Z0-9]{9}[0-9]$/.test(isin))throw Error("ISIN_IDENTITY");
     if(rows.has(symbol)||isins.has(isin))throw Error("ISIN_DUPLICATE");
-    isins.add(isin);rows.set(symbol,{symbol,name,sector:cells[4],isin});
+    isins.add(isin);rows.set(symbol,{symbol,name,sector:cells[4],isin,listing_date:listed,market_label:cells[3],cfi:cells[5]});
   }
   // An unrecognized market label is not silently excluded from the denominator.
   if(wrong.size)throw Error("ISIN_MARKET_LABEL:"+[...wrong].join(","));
   if(rows.size<minimum)throw Error("ISIN_COVERAGE:"+rows.size+"/"+minimum);
-  return {market,publication_date:date,rows:[...rows.values()].sort((a,b)=>a.symbol.localeCompare(b.symbol))};
+  return {market,publication_date:date,rows:[...rows.values()].sort((a,b)=>a.symbol.localeCompare(b.symbol)),source:"OFFICIAL_HTML"};
 }
 async function boundedBody(res:Response,limit:number){
   if(!res.ok)throw Error("ISIN_HTTP_"+res.status);
@@ -52,8 +52,8 @@ async function boundedBody(res:Response,limit:number){
   }finally{await reader.cancel().catch(()=>{});reader.releaseLock();}
   const out=new Uint8Array(size);let offset=0;for(const chunk of chunks){out.set(chunk,offset);offset+=chunk.byteLength;}return out;
 }
-export async function loadOfficialIsin(market:IsinMarket,date:string,fetcher:typeof fetch=fetch):Promise<IsinRoster>{
-  const res=await fetcher(ISIN_ROOT+(market==="tse"?"2":"4"),{redirect:"manual",signal:AbortSignal.timeout(18_000),headers:{Accept:"text/html","Accept-Language":"zh-TW,zh;q=0.9","User-Agent":"taistock-mcp-stable-market/1.0"}});
+export async function loadOfficialIsin(market:IsinMarket,date:string,fetcher:typeof fetch=fetch,timeoutMs=18_000):Promise<IsinRoster>{
+  const res=await fetcher(ISIN_ROOT+(market==="tse"?"2":"4"),{redirect:"manual",signal:AbortSignal.timeout(timeoutMs),headers:{Accept:"text/html","Accept-Language":"zh-TW,zh;q=0.9","User-Agent":"taistock-mcp-stable-market/1.0"}});
   const bytes=await boundedBody(res,ISIN_MAX_BYTES);
   let html:string;
   // Match the existing Worker charset transport: one body, bounded decoding, no second fetch.
@@ -62,6 +62,71 @@ export async function loadOfficialIsin(market:IsinMarket,date:string,fetcher:typ
   if(html.includes("\uFFFD"))throw Error("ISIN_ENCODING_UNVERIFIED");
   return parseOfficialIsin(html,market,date);
 }
+
+export const ISIN_RELAY_ROOT="https://raw.githubusercontent.com/keywayk09/taistock-mcp/market-data-relay/data/market-data/tpex-relay";
+export const ISIN_RELAY_SCHEMA="TWSE_ISIN_ROSTER_RELAY_V1";
+const endpointFor=(market:IsinMarket)=>ISIN_ROOT+(market==="tse"?"2":"4");
+const sha256=async(payload:string)=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(payload)))).map(x=>x.toString(16).padStart(2,"0")).join("");
+function validateCompactRows(value:unknown,market:IsinMarket,date:string,minimum:number):IsinCompany[]{
+  if(!Array.isArray(value)||value.length<minimum||value.length>1500)throw Error("ISIN_RELAY_COVERAGE");
+  const ids=new Set<string>(),isins=new Set<string>();
+  for(const row of value){
+    if(!row||typeof row!=="object"||typeof row.symbol!=="string"||typeof row.name!=="string"||typeof row.sector!=="string"||typeof row.isin!=="string"||typeof row.listing_date!=="string"||typeof row.market_label!=="string"||typeof row.cfi!=="string")throw Error("ISIN_RELAY_ROW");
+    if(!ordinary(row.symbol,row.name)||!labels[market].has(row.market_label)||!/^ES[A-Z0-9]{4}$/.test(row.cfi)||!normalizeSnapshotDate(row.listing_date)||row.listing_date>date||!(/^[A-Z]{2}[A-Z0-9]{9}[0-9]$/).test(row.isin))throw Error("ISIN_RELAY_ROW_IDENTITY");
+    if(ids.has(row.symbol)||isins.has(row.isin))throw Error("ISIN_RELAY_DUPLICATE");
+    ids.add(row.symbol);isins.add(row.isin);
+  }
+  return value as IsinCompany[];
+}
+export async function createIsinRelayEnvelope(roster:IsinRoster,minimum:number=ISIN_MINIMUM[roster.market],now=Date.now()){
+  if(roster.source!=="OFFICIAL_HTML"||normalizeSnapshotDate(roster.publication_date)!==roster.publication_date||new Date(now+8*3600000).toISOString().slice(0,10)!==roster.publication_date)throw Error("ISIN_RELAY_PUBLICATION_DATE");
+  const rows=validateCompactRows(roster.rows,roster.market,roster.publication_date,minimum);
+  const payload=JSON.stringify(rows);
+  return {schema:ISIN_RELAY_SCHEMA,source_owner:"TWSE",market:roster.market,publication_date:roster.publication_date,endpoint:endpointFor(roster.market),captured_at_utc:new Date(now).toISOString(),row_count:rows.length,payload,sha256:await sha256(payload)};
+}
+export async function parseIsinRelayEnvelope(value:unknown,market:IsinMarket,date:string,minimum:number=ISIN_MINIMUM[market],now=Date.now()):Promise<IsinRoster>{
+  if(!value||typeof value!=="object"||Array.isArray(value))throw Error("ISIN_RELAY_SCHEMA");
+  const b=value as Record<string,unknown>;
+  if(b.schema!==ISIN_RELAY_SCHEMA||b.source_owner!=="TWSE"||b.market!==market||b.publication_date!==date||b.endpoint!==endpointFor(market))throw Error("ISIN_RELAY_IDENTITY");
+  const stamp=Date.parse(String(b.captured_at_utc??""));
+  if(!Number.isFinite(stamp)||stamp>now||new Date(stamp+8*3600000).toISOString().slice(0,10)!==date||new Date(now+8*3600000).toISOString().slice(0,10)!==date)throw Error("ISIN_RELAY_CAPTURE_DATE");
+  if(typeof b.payload!=="string"||b.payload.length>1_000_000||typeof b.sha256!=="string"||!/^[0-9a-f]{64}$/.test(b.sha256)||await sha256(b.payload)!==b.sha256)throw Error("ISIN_RELAY_SHA");
+  const rows=validateCompactRows(JSON.parse(b.payload),market,date,minimum);
+  if(b.row_count!==rows.length)throw Error("ISIN_RELAY_COUNT");
+  return {market,publication_date:date,rows,source:"VERIFIED_RELAY"};
+}
+export async function loadIsinRelay(market:IsinMarket,date:string,fetcher:typeof fetch=fetch){
+  const res=await fetcher(ISIN_RELAY_ROOT+"/"+date+"/isin-"+market+"-v1.json",{redirect:"manual",signal:AbortSignal.timeout(3_000),headers:{Accept:"application/json"}});
+  if(!res.ok)throw Error("ISIN_RELAY_HTTP_"+res.status);
+  const raw=JSON.parse(new TextDecoder().decode(await boundedBody(res,1_500_000)));
+  return parseIsinRelayEnvelope(raw,market,date);
+}
+// Date-keyed in-memory metadata only; quotes are always fetched independently.
+// A cache hit cannot extend across midnight. Never cache a failed/partial roster.
+export function createIsinRosterLoader(relay=loadIsinRelay,direct=loadOfficialIsin,now=Date.now){
+  const cache=new Map<IsinMarket,{date:string;at:number;roster:IsinRoster}>();
+  const active=new Map<IsinMarket,{date:string;promise:Promise<IsinRoster>}>();
+  return async(market:IsinMarket,date:string):Promise<IsinRoster>=>{
+    if(new Date(now()+8*3600000).toISOString().slice(0,10)!==date)throw Error("ISIN_REQUEST_DATE");
+    const old=cache.get(market);
+    if(old?.date===date&&now()-old.at<5*60_000)return old.roster;
+    const inFlight=active.get(market);if(inFlight?.date===date)return inFlight.promise;
+    const promise=(async()=>{
+      let roster:IsinRoster;
+      try{roster=await relay(market,date);}catch(relayError){
+        // Independent origin validates its own exact date and identity, not the
+        // failed relay. Never use the failed relay or yesterday's roster.
+        try{roster=await direct(market,date);}catch(originError){throw Error("ISIN_RELAY:"+String(relayError)+"; ISIN_ORIGIN:"+String(originError));}
+      }
+      if(roster.market!==market||roster.publication_date!==date||roster.rows.length<ISIN_MINIMUM[market]||new Date(now()+8*3600000).toISOString().slice(0,10)!==date)throw Error("ISIN_ROSTER_CONTRACT");
+      cache.set(market,{date,at:now(),roster});return roster;
+    })();
+    active.set(market,{date,promise});
+    try{return await promise;}finally{if(active.get(market)?.promise===promise)active.delete(market);}
+  };
+}
+export const loadSharedOfficialIsin=createIsinRosterLoader();
+
 type Raw=Record<string,unknown>;
 export function strictMisTrade(raw:Raw){
   const price=resolveMisPriceIdentity(raw);
@@ -129,7 +194,7 @@ export function buildIsinMisSnapshot(roster:IsinRoster,result:IsinMisResult):Mar
     if(price.close===null&&price.trade_volume===null)continue;
     rows.push({market,symbol,name,sector:company.sector,...price,
       last_updated:[item.raw.d,item.raw.t].filter(Boolean).join(" "),
-      source:"TWSE exact-date ISIN roster + TWSE MIS "+roster.market+" quotes"});
+      source:"TWSE exact-date ISIN "+(roster.source??"OFFICIAL_HTML")+" roster + TWSE MIS "+roster.market+" quotes"});
   }
   const expected=roster.rows.length;
   if(!expected||rows.length/expected<ISIN_COMPLETENESS)errors.push("ISIN_NORMALIZED_COVERAGE:"+rows.length+"/"+expected);
@@ -137,7 +202,7 @@ export function buildIsinMisSnapshot(roster:IsinRoster,result:IsinMisResult):Mar
     expected_roster_count:expected,errors,fallback_errors:result.recovered};
 }
 export async function loadOfficialIsinSnapshot(market:IsinMarket,date:string,
-  rosterLoader=loadOfficialIsin,quoteLoader=loadIsinMisRows):Promise<MarketSnapshot>{
+  rosterLoader=loadSharedOfficialIsin,quoteLoader=loadIsinMisRows):Promise<MarketSnapshot>{
   const roster=await rosterLoader(market,date);
   if(roster.market!==market||roster.publication_date!==date||roster.rows.length<ISIN_MINIMUM[market])throw Error("ISIN_ROSTER_CONTRACT");
   return buildIsinMisSnapshot(roster,await quoteLoader(roster));

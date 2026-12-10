@@ -44,3 +44,24 @@ assert.equal((await selectListedIsinFallback(stale,date,async()=>listed)).provid
 assert.equal((await selectListedIsinFallback(stale,date,async()=>({...listed,errors:["PARTIAL"]}))).provider,"OLD_DAILY");
 assert.equal((await selectListedIsinFallback(listed,date,async()=>{throw Error("unexpected fallback")})).provider,"TWSE_ISIN_MIS_TSE");
 console.log("Official ISIN production snapshot, full roster price gate, listed arbitration: PASS");
+
+import {createIsinRelayEnvelope,parseIsinRelayEnvelope,loadIsinRelay,createIsinRosterLoader,ISIN_MINIMUM} from "../src/v6/official-isin-mis.ts";
+const fixtureNow=Date.parse("2026-12-10T03:00:00Z");
+const envelope=await createIsinRelayEnvelope(roster,2,fixtureNow);
+assert.equal((await parseIsinRelayEnvelope(envelope,"otc",date,2,fixtureNow)).source,"VERIFIED_RELAY");
+await assert.rejects(parseIsinRelayEnvelope({...envelope,sha256:"0".repeat(64)},"otc",date,2,fixtureNow),/SHA/);
+await assert.rejects(parseIsinRelayEnvelope({...envelope,row_count:3},"otc",date,2,fixtureNow),/COUNT/);
+await assert.rejects(parseIsinRelayEnvelope(envelope,"tse",date,2,fixtureNow),/IDENTITY/);
+await assert.rejects(parseIsinRelayEnvelope(envelope,"otc","2026-12-11",2,fixtureNow),/IDENTITY/);
+await assert.rejects(parseIsinRelayEnvelope(envelope,"otc",date,2,fixtureNow-1),/CAPTURE_DATE/);
+await assert.rejects(parseIsinRelayEnvelope(envelope,"otc",date,2,fixtureNow+86400000),/CAPTURE_DATE/);
+await assert.rejects(loadIsinRelay("otc",date,async()=>new Response("",{status:404})),/HTTP_404/);
+const large={...roster,rows:Array.from({length:ISIN_MINIMUM.otc},(_,i)=>({...roster.rows[0],symbol:String(1000+i),isin:"TW000"+String(1000+i)+"001"}))};
+let relayCalls=0,originCalls=0,clock=fixtureNow;
+const cached=createIsinRosterLoader(async()=>{relayCalls++;throw Error("404")},async()=>{originCalls++;return large},()=>clock);
+assert.equal((await cached("otc",date)).rows.length,ISIN_MINIMUM.otc);
+await Promise.all([cached("otc",date),cached("otc",date)]);
+assert.equal(relayCalls,1);assert.equal(originCalls,1);
+clock+=5*60_000;await cached("otc",date);assert.equal(originCalls,2);
+clock+=86400000;await assert.rejects(cached("otc",date),/REQUEST_DATE/);
+console.log("Compact exact-date ISIN relay integrity and same-date cache: PASS");
