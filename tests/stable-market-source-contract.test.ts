@@ -716,3 +716,28 @@ import {qualifyTpexCompletedSession,parseTpexDailyEvidence} from "../src/v6/tpex
  assert.throws(()=>qualifyTpexCompletedSession(csv,rows,roster,date,now-120000,2),/WINDOW/);
 }
 console.log("Reusable TPEx after-close candidate returns only dual-verified rows and never authorizes decisions: PASS");
+
+import {createCompletedSessionLoader,optionalCompletedSessionRanking} from "../src/v6/tpex-official-daily-snapshot.ts";
+{
+ const date="2026-12-10";let now=Date.parse(date+"T06:01:00Z"),calls=0;
+ const roster=[{symbol:"1815",name:"富喬",sector:"電子"},{symbol:"3115",name:"富榮綱",sector:"其他"}];
+ const fields=["代號","名稱","開盤","最高","最低","收盤","成交股數","成交金額","漲跌"];
+ const rows=parseTpexDailyEvidence({stat:"ok",date:"20261210",tables:[{fields,data:[["1815","富喬","116","118.5","112","113","1000","113000","+3"],["3115","富榮綱","--","--","--","--","0","0","--"]]}]},date);
+ const header="資料日期,代號,名稱,收盤,漲跌,開盤,最高,最低,成交股數,成交金額,成交筆數\n";
+ const csv=parseTpexOfficialClose(header+"115/12/10,1815,富喬,113,+3,116,118.5,112,1000,113000,1\n115/12/10,3115,富榮綱,----,----,----,----,----,0,0,0\n",date,roster.map(r=>r.symbol));
+ const q=qualifyTpexCompletedSession(csv,rows,roster,date,now,2);
+ const loader=createCompletedSessionLoader(async()=>{calls++;return q;},()=>now);
+ const result=await optionalCompletedSessionRanking(date,"gainers",20,false,loader,()=>now);
+ assert.equal(result?.status,"COMPLETED_SESSION_DISPLAY_ONLY");assert.equal(result?.decision_eligible,false);assert.equal(result?.data?.length,1);
+ const [a,b]=await Promise.all([loader(date),loader(date)]);assert.equal(calls,1);a.rows[0].name="mutated";assert.notEqual(b.rows[0].name,"mutated");
+ assert.equal(await optionalCompletedSessionRanking(date,"gainers",20,true,loader,()=>now),null);
+ now-=120000;assert.equal(await optionalCompletedSessionRanking(date,"gainers",20,false,loader,()=>now),null);assert.equal(calls,1);
+ now+=120000;let failed=0;
+ const bad=createCompletedSessionLoader(async()=>{failed++;throw Error("SOURCE");},()=>now);
+ assert.equal((await optionalCompletedSessionRanking(date,"gainers",20,false,bad,()=>now))?.status,"UNAVAILABLE");
+ assert.equal((await optionalCompletedSessionRanking(date,"gainers",20,false,bad,()=>now))?.status,"UNAVAILABLE");assert.equal(failed,1);
+ now+=30001;await optionalCompletedSessionRanking(date,"gainers",20,false,bad,()=>now);assert.equal(failed,2);
+ assert.match(stable,/otc_completed_session_display:completedSession/);
+ assert.match(stable,/full_market_usable:results.length===2&&results.every\(row=>row.decision_eligible\)/);
+}
+console.log("Automatic isolated completed-session display, same-date single flight, cache and failure cooldown: PASS");

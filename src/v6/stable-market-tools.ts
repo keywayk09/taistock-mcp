@@ -19,6 +19,7 @@ import { loadMisRowsWithIdentityRecovery } from "./mis-row-identity-recovery";
 import { loadTpexTradeStatus } from "./tpex-trade-status";
 import { loadOfficialIsinSnapshot, selectListedIsinFallback } from "./official-isin-mis";
 import { isOrdinaryStock, normalizeMisOtcRow, rankingRows, inspectMarketPriceQuality, type MisPriceStatus } from "./mis-price-identity";
+import { optionalCompletedSessionRanking } from "./tpex-official-daily-snapshot";
 
 /**
  * Full-market source contract with the owner-authorized exact-date ISIN/MIS extension (PR279).
@@ -591,6 +592,7 @@ export async function loadScopedMarketRankings(
   topN: number,
   loader: (market: LegacyMarket) => Promise<MarketSnapshot> = loadScopedMarket,
 ) {
+  const defaultLoader=loader===loadScopedMarket;
   // A two-market request shares OTC work and sequences listed MIS fallback,
   // so the existing five-way OTC fan-out cannot compete with three listed calls.
   if(loader===loadScopedMarket&&markets.includes("TSE")&&markets.includes("OTC")){
@@ -616,6 +618,10 @@ export async function loadScopedMarketRankings(
       ...(historicalPartial?{partial_historical_data:row.historical_data}:{}),
     };
   });
+  // Optional after-close display is isolated from current quote eligibility.
+  // Only the real default reader may trigger external I/O, never fixture loaders.
+  const otc=results.find(row=>row.market==="OTC");
+  const completedSession=defaultLoader&&otc?await optionalCompletedSessionRanking(result.requested_date,ranking,topN,otc.ranking_eligible):null;
   const ready=results.filter(row=>row.status==="READY").length;
   const status=ready===results.length&&ready>0?"READY":ready>0||results.some(row=>row.status==="PARTIAL")?"PARTIAL":result.status;
   const partial_errors=results.flatMap(row=>row.errors.map(error=>row.market+":"+error));
@@ -625,6 +631,7 @@ export async function loadScopedMarketRankings(
     source_contract: STABLE_MARKET_SOURCE_CONTRACT,
     ranking, retrieved_at: new Date().toISOString(),
     ...result,results,status,partial_errors,
+    ...(completedSession?{otc_completed_session_display:completedSession}:{}),
     full_market_usable:results.length===2&&results.every(row=>row.decision_eligible),
   };
 }

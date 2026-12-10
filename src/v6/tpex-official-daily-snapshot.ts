@@ -1,6 +1,7 @@
 // Shared official daily JSON transport and normalization, completed-session research only.
 import {normalizeSnapshotDate} from "./market-snapshot-date.ts";
-import {isOrdinaryStock} from "./mis-price-identity.ts";
+import {isOrdinaryStock,rankingRows} from "./mis-price-identity.ts";
+import {loadSharedOfficialIsin,ISIN_MINIMUM} from "./official-isin-mis.ts";
 import {isTpexCloseWindow,compareTpexCompletedSession,loadTpexOfficialClose} from "./tpex-official-close.ts";
 import type {StableSnapshotRow} from "./stable-market-tools.ts";
 export type DailyEvidenceRow={symbol:string;classification:"VERIFIED"|"NO_TRADE"|"UNKNOWN";volume:number|null;row:StableSnapshotRow};
@@ -73,4 +74,49 @@ export function qualifyTpexCompletedSession(csv:Awaited<ReturnType<typeof loadTp
   const accepted=roster.filter(r=>!rejected.has(r.symbol)).map(r=>({...rows.get(r.symbol)!.row,sector:r.sector}));
   if(accepted.length!==comparison.classified)throw Error("TPEX_DAILY_CLASSIFIED_COUNT");
   return {...comparison,rows:comparison.after_close_research_eligible?accepted:[],production_eligible:false as const,decision_eligible:false as const,intraday_eligible:false as const};
+}
+
+type CompletedSession=ReturnType<typeof qualifyTpexCompletedSession>;
+type CompletedSessionRanking="gainers"|"losers"|"volume"|"value";
+export async function loadQualifiedTpexCompletedSession(date:string,rosterLoader=loadSharedOfficialIsin,jsonLoader=probeTpexDaily,csvLoader=loadTpexOfficialClose,clock=Date.now){
+  if(!isTpexCloseWindow(date,clock()))throw Error("TPEX_COMPLETED_SESSION_WINDOW");
+  const roster=await rosterLoader("otc",date);
+  if(roster.market!=="otc"||roster.publication_date!==date||!["OFFICIAL_HTML","VERIFIED_RELAY"].includes(roster.source??"")||roster.rows.length<ISIN_MINIMUM.otc)throw Error("TPEX_COMPLETED_SESSION_ROSTER");
+  if(!isTpexCloseWindow(date,clock()))throw Error("TPEX_COMPLETED_SESSION_DATE_ROLLOVER");
+  const [json,csv]=await Promise.all([jsonLoader(date),csvLoader(date,roster.rows.map(r=>r.symbol))]);
+  if(json.status!=="OBSERVED"||json.date!==date)throw Error("TPEX_COMPLETED_SESSION_JSON_UNAVAILABLE");
+  const result=qualifyTpexCompletedSession(csv,json.rows,roster.rows,date,clock(),ISIN_MINIMUM.otc);
+  if(!result.after_close_research_eligible)throw Error("TPEX_COMPLETED_SESSION_COVERAGE");
+  return result;
+}
+// A per-isolate single flight and short cooldown keep optional display requests
+// from multiplying source calls. Only valid same-date completed rows are cached.
+export function createCompletedSessionLoader(load=loadQualifiedTpexCompletedSession,clock=Date.now){
+  let cache:{date:string;at:number;value:CompletedSession}|null=null;
+  let active:{date:string;promise:Promise<CompletedSession>}|null=null;
+  let failure:{date:string;at:number;reason:string}|null=null;
+  return async(date:string):Promise<CompletedSession>=>{
+    if(!isTpexCloseWindow(date,clock()))throw Error("TPEX_COMPLETED_SESSION_WINDOW");
+    if(cache?.date===date&&clock()-cache.at>=0&&clock()-cache.at<60000)return structuredClone(cache.value);
+    if(active?.date===date)return structuredClone(await active.promise);
+    if(failure?.date===date&&clock()-failure.at>=0&&clock()-failure.at<30000)throw Error("TPEX_COMPLETED_SESSION_COOLDOWN:"+failure.reason);
+    const promise=load(date).then(value=>{
+      if(!isTpexCloseWindow(date,clock())||value.date!==date||!value.after_close_research_eligible||value.rows.length!==value.classified||value.decision_eligible!==false||value.intraday_eligible!==false||value.production_eligible!==false)throw Error("TPEX_COMPLETED_SESSION_CACHE_CONTRACT");
+      cache={date,at:clock(),value:structuredClone(value)};failure=null;return value;
+    }).catch(e=>{failure={date,at:clock(),reason:String(e)};throw e;});
+    active={date,promise};
+    try{return structuredClone(await promise)}finally{if(active?.promise===promise)active=null;}
+  };
+}
+export const loadSharedCompletedSession=createCompletedSessionLoader();
+// Separate display field only: never changes READY, current_date_eligible,
+// decision_eligible or full_market_usable of the current-quote path.
+export async function optionalCompletedSessionRanking(date:string,ranking:CompletedSessionRanking,topN:number,currentRankingEligible:boolean,loader=loadSharedCompletedSession,clock=Date.now){
+  if(currentRankingEligible||!isTpexCloseWindow(date,clock()))return null;
+  try{
+    const value=await loader(date);
+    if(!isTpexCloseWindow(date,clock())||value.date!==date||!value.after_close_research_eligible||value.rows.length!==value.classified||value.decision_eligible!==false||value.intraday_eligible!==false||value.production_eligible!==false)throw Error("TPEX_COMPLETED_SESSION_DISPLAY_CONTRACT");
+    const {rows,...receipt}=value;
+    return {...receipt,status:"COMPLETED_SESSION_DISPLAY_ONLY" as const,data:rankingRows(rows,ranking,topN),decision_eligible:false as const,intraday_eligible:false as const};
+  }catch(e){return {date,status:"UNAVAILABLE" as const,reason:String(e),data:null,decision_eligible:false as const,intraday_eligible:false as const,production_eligible:false as const};}
 }
