@@ -75,6 +75,11 @@ assert.match(dailyRelay, /TPEX_RELAY_BASE_SHA=\$base/);
 assert.match(dailyRelay, /RELAY_BASE_CHANGED/);
 assert.match(dailyRelay, /RELAY_PUBLICATION_UNVERIFIED/);
 assert.match(dailyRelay, /RELAY_GIT_READBACK_VERIFIED/);
+assert.match(dailyRelay,/Record automatic Worker roster readback after Git publication\n\s+if: always\(\) && steps.publish.outcome == 'success'/);
+assert.match(dailyRelay,/ROSTER_STAGED_RECEIPT: \/tmp\/diamond-roster-staged-receipt\.json/);
+assert.match(dailyRelay,/ROSTER_RELAY_SHA: \$\{\{ steps.publish.outputs.relay_sha \}\}/);
+assert.ok(dailyRelay.indexOf("cp scripts/verify-published-roster-worker.ts")<dailyRelay.indexOf("git checkout -B market-data-relay"));
+
 assert.match(dailyRelay, /cron: '15 0,2,4 \* \* 1-5'/);
 assert.match(dailyRelay, /Capture exact-date official TPEx datasets\n\s+if: steps.mode.outputs.roster_only != 'true'/);
 assert.match(dailyRelay, /Enforce report-critical TPEx datasets after publishing\n\s+if: steps.mode.outputs.roster_only != 'true'/);
@@ -130,7 +135,7 @@ assert.match(dailyRelay, /if: always\(\) && steps.publish.outcome == 'success'/)
     const block=dailyRelay.match(/- name: Publish relay cache branch\n\s+id: publish\n\s+shell: bash\n\s+run: \|\n([\s\S]*?)\n\s+- name: Enforce report-critical/);
     assert.ok(block);
     const shell=block[1].split("\n").map(l=>l.replace(/^ {10}/,"")).join("\n").replaceAll("/tmp/tpex-relay-build",stage);
-    const run=(expected:string)=>spawnSync("bash",["-c",shell],{cwd:work,encoding:"utf8",env:{...process.env,TPEX_RELAY_BASE_SHA:expected}});
+    const run=(expected:string)=>spawnSync("bash",["-c",shell],{cwd:work,encoding:"utf8",env:{...process.env,TPEX_RELAY_BASE_SHA:expected,GITHUB_OUTPUT:path.join(sandbox,"publish-output")}});
     const first=run(base); assert.equal(first.status,0,first.stderr); assert.match(first.stdout,/RELAY_GIT_READBACK_VERIFIED/);
     const tip=git(["rev-parse","HEAD"],work); assert.notEqual(tip,base);
     assert.equal(git(["--git-dir",origin,"show",tip+":"+rel+"/new.json"]),"new");

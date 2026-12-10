@@ -75,6 +75,7 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
   if(process.argv[3]==="--verify-only"){
     const result=await verifyStagedIsinRosters(root,date);
     console.log("ISIN_ROSTER_STAGED_VERIFICATION",JSON.stringify(result));
+    if(process.env.ROSTER_STAGED_RECEIPT)await writeFile(process.env.ROSTER_STAGED_RECEIPT,JSON.stringify(result)+"\n","utf8");
     if(!result.ready)process.exitCode=1;
   }else for(const market of ["tse","otc"] as const){
     try{await captureIsinRoster(root,market,date);}
