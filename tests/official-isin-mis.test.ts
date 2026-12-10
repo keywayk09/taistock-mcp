@@ -66,7 +66,7 @@ clock+=5*60_000;await cached("otc",date);assert.equal(originCalls,2);
 clock+=86400000;await assert.rejects(cached("otc",date),/REQUEST_DATE/);
 console.log("Compact exact-date ISIN relay integrity and same-date cache: PASS");
 
-import {captureIsinRoster} from "../scripts/capture-official-isin-relay.ts";
+import {captureIsinRoster,verifyStagedIsinRosters} from "../scripts/capture-official-isin-relay.ts";
 import {mkdtemp,readFile,rm} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
@@ -88,6 +88,14 @@ try{
   await assert.rejects(readFile(join(staging,date,"isin-tse-v1.json"),"utf8"),/ENOENT/);
   await assert.rejects(captureIsinRoster(staging,"otc",date,async()=>large,()=>fixtureNow+86400000),/REQUEST_DATE/);
   assert.equal(await readFile(path,"utf8"),bytes);
+  const partialReceipt=await verifyStagedIsinRosters(staging,date,()=>fixtureNow);
+  assert.equal(partialReceipt.ready,false);assert.equal(partialReceipt.markets[0].ready,false);assert.equal(partialReceipt.markets[1].ready,true);
+  const fullListed={...listedRoster,rows:Array.from({length:ISIN_MINIMUM.tse},(_,i)=>({...listedRoster.rows[0],symbol:String(1000+i),isin:"TW000"+String(1000+i)+"001"}))};
+  await captureIsinRoster(staging,"tse",date,async()=>fullListed,()=>fixtureNow);
+  const complete=await verifyStagedIsinRosters(staging,date,()=>fixtureNow);
+  assert.equal(complete.ready,true);assert.equal(complete.decision_eligible,false);
+  assert.equal((await verifyStagedIsinRosters(staging,date,()=>fixtureNow+86400000)).ready,false);
+  console.log("Independent staged roster receipt partial, recovery, date rollover and no decision eligibility: PASS");
 }finally{await rm(staging,{recursive:true,force:true});}
 console.log("Actual compact writer temporary capture, byte readback, retention and no invalid publish: PASS");
 

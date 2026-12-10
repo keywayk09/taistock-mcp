@@ -56,11 +56,27 @@ export async function captureIsinRoster(root:string,market:IsinMarket,date:strin
   return verified;
 }
 
+// Read-only acceptance of independently verified identity metadata. No quotes,
+// no trade permission, no second network fetch; a partial publication is not READY.
+export async function verifyStagedIsinRosters(root:string,date:string,now=Date.now){
+  const markets=await Promise.all((["tse","otc"] as const).map(async market=>{
+    try{
+      const roster=await parseIsinRelayEnvelope(JSON.parse(await readFile(join(root,date,"isin-"+market+"-v1.json"),"utf8")),market,date,undefined,now());
+      return {market,ready:true,count:roster.rows.length};
+    }catch(e){return {market,ready:false,count:0,error:e instanceof Error?e.message:String(e)};}
+  }));
+  return {date,ready:markets.every(m=>m.ready),markets,scope:"IDENTITY_METADATA_ONLY",decision_eligible:false as const};
+}
+
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
   const root=process.argv[2];if(!root)throw Error("relay root required");
   const date=taipeiSnapshotDate(),local=new Date(Date.now()+8*3600000);
   if(local.getUTCDay()===0||local.getUTCDay()===6){console.log("ISIN_RELAY_WEEKEND_SKIP",date);process.exit(0);}
-  for(const market of ["tse","otc"] as const){
+  if(process.argv[3]==="--verify-only"){
+    const result=await verifyStagedIsinRosters(root,date);
+    console.log("ISIN_ROSTER_STAGED_VERIFICATION",JSON.stringify(result));
+    if(!result.ready)process.exitCode=1;
+  }else for(const market of ["tse","otc"] as const){
     try{await captureIsinRoster(root,market,date);}
     catch(e){console.log("ISIN_RELAY_UNAVAILABLE",market,date,e instanceof Error?e.message:String(e));}
   }
