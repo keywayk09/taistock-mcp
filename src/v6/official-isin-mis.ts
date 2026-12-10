@@ -56,7 +56,10 @@ export async function loadOfficialIsin(market:IsinMarket,date:string,fetcher:typ
   const res=await fetcher(ISIN_ROOT+(market==="tse"?"2":"4"),{redirect:"manual",signal:AbortSignal.timeout(18_000),headers:{Accept:"text/html","Accept-Language":"zh-TW,zh;q=0.9","User-Agent":"taistock-mcp-stable-market/1.0"}});
   const bytes=await boundedBody(res,ISIN_MAX_BYTES);
   let html:string;
-  try{html=new TextDecoder("utf-8",{fatal:true}).decode(bytes);}catch{html=new TextDecoder("big5",{fatal:true}).decode(bytes);}
+  // Match the existing Worker charset transport: one body, bounded decoding, no second fetch.
+  html=new TextDecoder("utf-8").decode(bytes);
+  if(html.includes("\uFFFD"))html=new TextDecoder("big5").decode(bytes);
+  if(html.includes("\uFFFD"))throw Error("ISIN_ENCODING_UNVERIFIED");
   return parseOfficialIsin(html,market,date);
 }
 type Raw=Record<string,unknown>;
