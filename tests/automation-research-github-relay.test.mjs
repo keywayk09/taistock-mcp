@@ -210,3 +210,27 @@ test('invalid request kind fails before any network call', async () => {
     await fs.rm(cwd, { recursive: true, force: true });
   }
 });
+
+test('pending queue drains older unprocessed requests, skips immutable terminal receipts and rejects ambiguous state', async () => {
+  const { pendingRelayRequests } = await import('../scripts/automation-research-relay-pending.mjs');
+  const { createHash } = await import('node:crypto');
+  const cwd = await tempRepo();
+  try {
+    const make = id => ({schema:REQUEST_SCHEMA,request_id:id,kind:'health'});
+    const old = await writeRequest(cwd,make('older-0001'));
+    const newest = await writeRequest(cwd,make('newest-0002'));
+    const done = await writeRequest(cwd,make('done-00003'));
+    const root = path.join(cwd,'runtime/automation-research-relay/responses');
+    await fs.mkdir(path.join(root,'done-00003'),{recursive:true});
+    const raw = await fs.readFile(path.join(cwd,done),'utf8');
+    const receipt = {schema:'AUTOMATION_RESEARCH_RELAY_RESPONSE_V1',request_id:'done-00003',request_sha256:createHash('sha256').update(raw).digest('hex'),read_only:true,writer_routes:false,status:'ERROR'};
+    await fs.writeFile(path.join(root,'done-00003','index.json'),JSON.stringify(receipt));
+    assert.deepEqual(await pendingRelayRequests(cwd,[old,newest,done,old]),[newest,old].sort());
+    await fs.mkdir(path.join(root,'older-0001'),{recursive:true});
+    await assert.rejects(pendingRelayRequests(cwd,[old,newest,done]),/UNKNOWN_PARTIAL/);
+    await fs.rm(path.join(root,'older-0001'),{recursive:true});
+    await fs.writeFile(path.join(root,'done-00003','index.json'),JSON.stringify({...receipt,request_sha256:'wrong'}));
+    await assert.rejects(pendingRelayRequests(cwd,[old,done]),/RECEIPT_MISMATCH/);
+    await assert.rejects(pendingRelayRequests(cwd,['runtime/automation-research-relay/requests/../bad.json']),/INVALID_PATH/);
+  } finally { await fs.rm(cwd,{recursive:true,force:true}); }
+});
