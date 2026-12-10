@@ -206,3 +206,42 @@ console.log("Independent exact-date listed company JSON fallback, provenance, st
   assert.match(malformed.errors.join(","),/MIS_BATCH_UNREQUESTED/);
 }
 console.log("ISIN shared blank placeholder isolation preserves valid batch rows and rejects nonblank foreign identity: PASS");
+
+import {ISIN_ROSTER_FRESH_MS,ISIN_ROSTER_RECOVERY_MAX_MS,ISIN_ROSTER_RECOVERY_COOLDOWN_MS} from "../src/v6/official-isin-mis.ts";
+{
+ let now=fixtureNow,relayCount=0,originCount=0,mode:"ok"|"timeout"|"semantic"="ok";
+ const loader=createIsinRosterLoader(async()=>{relayCount++;throw Error("ISIN_RELAY_HTTP_404");},async()=>{
+   originCount++;if(mode==="timeout")throw new DOMException("timeout","TimeoutError");
+   if(mode==="semantic")throw Error("ISIN_PUBLICATION_DATE");return large;
+ },()=>now);
+ const first=await loader("otc",date);assert.equal(first.cache_status,"FRESH");
+ first.rows[0].name="mutated";
+ assert.notEqual((await loader("otc",date)).rows[0].name,"mutated");
+ assert.equal(originCount,1);
+ mode="timeout";now=fixtureNow+ISIN_ROSTER_FRESH_MS;
+ const recovered=await loader("otc",date);assert.equal(recovered.cache_status,"RECOVERY");
+ assert.equal(recovered.cache_age_ms,ISIN_ROSTER_FRESH_MS);assert.equal(recovered.rows.length,881);
+ assert.match(recovered.refresh_error!,/TimeoutError/);
+ const cool=await loader("otc",date);assert.equal(cool.cache_status,"RECOVERY_COOLDOWN");assert.equal(originCount,2);
+ now+=ISIN_ROSTER_RECOVERY_COOLDOWN_MS;
+ const again=await loader("otc",date);assert.equal(again.cache_status,"RECOVERY");
+ assert.equal(again.cache_age_ms,ISIN_ROSTER_FRESH_MS+ISIN_ROSTER_RECOVERY_COOLDOWN_MS);
+ assert.equal(relayCount,3);assert.equal(originCount,3);
+ now=fixtureNow+ISIN_ROSTER_RECOVERY_MAX_MS+1;
+ await assert.rejects(loader("otc",date),/ISIN_ORIGIN/);
+ const cold=createIsinRosterLoader(async()=>{throw Error("ISIN_RELAY_HTTP_404")},async()=>{throw new DOMException("timeout","TimeoutError")},()=>now);
+ await assert.rejects(cold("otc",date),/ISIN_ORIGIN/);
+ mode="ok";now=fixtureNow;await loader("otc",date);
+ mode="semantic";now+=ISIN_ROSTER_FRESH_MS;await assert.rejects(loader("otc",date),/ISIN_PUBLICATION_DATE/);
+ mode="timeout";await assert.rejects(loader("otc",date),/ISIN_ORIGIN/);
+ now=fixtureNow+86400000;await assert.rejects(loader("otc",date),/REQUEST_DATE/);
+ let quoteCalls=0;
+ now=fixtureNow;mode="ok";await loader("otc",date);now+=ISIN_ROSTER_FRESH_MS;mode="timeout";
+ const quoteLoader:typeof loadIsinMisRows=async(r)=>{quoteCalls++;return loadIsinMisRows(r,async(m,c)=>c.map(x=>({...row,c:x,ex:m})));};
+ const snap=await loadOfficialIsinSnapshot("otc",date,loader,quoteLoader);
+ assert.equal(quoteCalls,1);assert.equal(snap.expected_roster_count,881);
+ assert.match(snap.fallback_errors!.join(","),/ISIN_METADATA_RECOVERY/);
+ const second=await loadOfficialIsinSnapshot("otc",date,loader,quoteLoader);
+ assert.equal(quoteCalls,2);assert.match(second.fallback_errors!.join(","),/RECOVERY_COOLDOWN/);
+}
+console.log("ISIN bounded same-day metadata recovery, immutable cache, semantic rejection and independent fresh quotes: PASS");

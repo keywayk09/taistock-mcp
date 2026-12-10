@@ -6,7 +6,7 @@ import {isMisEmptyPlaceholder} from "./mis-row-identity-recovery.ts";
 
 export type IsinMarket = "tse"|"otc";
 export type IsinCompany = {symbol:string;name:string;sector:string;isin:string;listing_date:string;market_label:string;cfi:string};
-export type IsinRoster = {market:IsinMarket;publication_date:string;rows:IsinCompany[];source?:"OFFICIAL_HTML"|"VERIFIED_RELAY"};
+export type IsinRoster = {market:IsinMarket;publication_date:string;rows:IsinCompany[];source?:"OFFICIAL_HTML"|"VERIFIED_RELAY";cache_status?:"FRESH"|"REUSED"|"RECOVERY"|"RECOVERY_COOLDOWN";cache_age_ms?:number;refresh_error?:string};
 export const ISIN_ROOT="https://isin.twse.com.tw/isin/C_public.jsp?strMode=";
 export const ISIN_MINIMUM={tse:1065,otc:881} as const;
 export const ISIN_MAX_BYTES=12_000_000;
@@ -114,28 +114,55 @@ export async function loadIsinRelay(market:IsinMarket,date:string,fetcher:typeof
   const raw=JSON.parse(new TextDecoder().decode(await boundedBody(res,1_500_000)));
   return parseIsinRelayEnvelope(raw,market,date);
 }
-// Date-keyed in-memory metadata only; quotes are always fetched independently.
-// A cache hit cannot extend across midnight. Never cache a failed/partial roster.
+// Only reuse previously validated identity metadata; never cache quotes.
+// Fixed age from last successful validation, not from a failed refresh.
+export const ISIN_ROSTER_FRESH_MS=5*60_000;
+export const ISIN_ROSTER_RECOVERY_MAX_MS=30*60_000;
+export const ISIN_ROSTER_RECOVERY_COOLDOWN_MS=30_000;
+function rosterTransportFailure(error:unknown,relay=false){
+  if(error instanceof Error&&["AbortError","TimeoutError","TypeError"].includes(error.name))return true;
+  const message=error instanceof Error?error.message:String(error);
+  return /^(?:ISIN|ISIN_RELAY)_HTTP_(?:429|5\d\d)$/.test(message)||(relay&&/^(?:ISIN_RELAY_HTTP_)?404$/.test(message));
+}
 export function createIsinRosterLoader(relay=loadIsinRelay,direct=loadOfficialIsin,now=Date.now){
-  const cache=new Map<IsinMarket,{date:string;at:number;roster:IsinRoster}>();
+  type Cached={date:string;at:number;roster:IsinRoster;retryAt:number;error?:string};
+  const cache=new Map<IsinMarket,Cached>();
   const active=new Map<IsinMarket,{date:string;promise:Promise<IsinRoster>}>();
+  const sameDay=(date:string)=>new Date(now()+8*3600000).toISOString().slice(0,10)===date;
+  const clone=(r:IsinRoster)=>({...r,rows:r.rows.map(x=>({...x}))});
+  const output=(c:Cached,status:NonNullable<IsinRoster["cache_status"]>):IsinRoster=>({...clone(c.roster),cache_status:status,cache_age_ms:now()-c.at,...(c.error?{refresh_error:c.error}:{})});
   return async(market:IsinMarket,date:string):Promise<IsinRoster>=>{
-    if(new Date(now()+8*3600000).toISOString().slice(0,10)!==date)throw Error("ISIN_REQUEST_DATE");
+    if(!sameDay(date))throw Error("ISIN_REQUEST_DATE");
     const old=cache.get(market);
-    if(old?.date===date&&now()-old.at<5*60_000)return old.roster;
-    const inFlight=active.get(market);if(inFlight?.date===date)return inFlight.promise;
+    if(old&&old.date!==date)cache.delete(market);
+    const eligible=old?.date===date&&now()>=old.at&&now()-old.at<=ISIN_ROSTER_RECOVERY_MAX_MS?old:undefined;
+    if(eligible&&now()-eligible.at<ISIN_ROSTER_FRESH_MS)return output(eligible,"REUSED");
+    if(eligible&&eligible.error&&now()<eligible.retryAt)return output(eligible,"RECOVERY_COOLDOWN");
+    const inFlight=active.get(market);if(inFlight?.date===date)return clone(await inFlight.promise);
     const promise=(async()=>{
-      let roster:IsinRoster;
-      try{roster=await relay(market,date);}catch(relayError){
-        // Independent origin validates its own exact date and identity, not the
-        // failed relay. Never use the failed relay or yesterday's roster.
-        try{roster=await direct(market,date);}catch(originError){throw Error("ISIN_RELAY:"+String(relayError)+"; ISIN_ORIGIN:"+String(originError));}
+      let roster:IsinRoster;let relayError:unknown;
+      try{roster=await relay(market,date);}catch(error){
+        relayError=error;
+        try{roster=await direct(market,date);}catch(originError){
+          const message="ISIN_RELAY:"+String(relayError)+"; ISIN_ORIGIN:"+String(originError);
+          if(eligible&&sameDay(date)&&now()>=eligible.at&&now()-eligible.at<=ISIN_ROSTER_RECOVERY_MAX_MS&&rosterTransportFailure(relayError,true)&&rosterTransportFailure(originError)){
+            eligible.error=message;eligible.retryAt=now()+ISIN_ROSTER_RECOVERY_COOLDOWN_MS;
+            return output(eligible,"RECOVERY");
+          }
+          // Integrity or semantic failure invalidates the former reusable copy.
+          if(cache.get(market)===old)cache.delete(market);
+          throw Error(message);
+        }
       }
-      if(roster.market!==market||roster.publication_date!==date||roster.rows.length<ISIN_MINIMUM[market]||new Date(now()+8*3600000).toISOString().slice(0,10)!==date)throw Error("ISIN_ROSTER_CONTRACT");
-      cache.set(market,{date,at:now(),roster});return roster;
+      try{
+        if(roster.market!==market||roster.publication_date!==date||!sameDay(date)||!["OFFICIAL_HTML","VERIFIED_RELAY"].includes(roster.source??""))throw Error("ISIN_ROSTER_CONTRACT");
+        validateCompactRows(roster.rows,market,date,ISIN_MINIMUM[market]);
+      }catch(error){if(cache.get(market)===old)cache.delete(market);throw error;}
+      const value:Cached={date,at:now(),roster:clone(roster),retryAt:0};
+      cache.set(market,value);return output(value,"FRESH");
     })();
     active.set(market,{date,promise});
-    try{return await promise;}finally{if(active.get(market)?.promise===promise)active.delete(market);}
+    try{return clone(await promise);}finally{if(active.get(market)?.promise===promise)active.delete(market);}
   };
 }
 export const loadSharedOfficialIsin=createIsinRosterLoader();
@@ -264,6 +291,10 @@ export async function loadOfficialIsinSnapshot(market:IsinMarket,date:string,
     catch(failure){throw Error(diagnostics.join("; ")+"; DATED_LISTED_MASTER:"+String(failure));}
   }
   if(roster.market!==market||roster.publication_date!==date||roster.rows.length<ISIN_MINIMUM[market])throw Error("ISIN_ROSTER_CONTRACT");
+  if("cache_status" in roster&&roster.cache_status&&roster.cache_status!=="FRESH"){
+    diagnostics.push("ISIN_METADATA_"+roster.cache_status+":"+roster.cache_age_ms+"ms");
+    if(roster.refresh_error)diagnostics.push(roster.refresh_error);
+  }
   const result=buildIsinMisSnapshot(roster,await quoteLoader(roster));
   return {...result,fallback_errors:[...(result.fallback_errors??[]),...diagnostics]};
 }
