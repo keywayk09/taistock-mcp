@@ -25,6 +25,7 @@ concurrency:
 
 jobs:
   capture:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -38,10 +39,11 @@ jobs:
           set -euo pipefail
           rm -rf /tmp/tpex-relay-build
           mkdir -p /tmp/tpex-relay-build/data/market-data/tpex-relay
-          git fetch origin market-data-relay:refs/remotes/origin/market-data-relay || true
-          if git show-ref --verify --quiet refs/remotes/origin/market-data-relay; then
-            git archive refs/remotes/origin/market-data-relay data/market-data/tpex-relay | tar -x -C /tmp/tpex-relay-build
-          fi
+          # The established relay is authoritative. A failed fetch is not an empty history.
+          git fetch origin refs/heads/market-data-relay:refs/remotes/origin/market-data-relay
+          base="$(git rev-parse refs/remotes/origin/market-data-relay)"
+          git archive "$base" data/market-data/tpex-relay | tar -x -C /tmp/tpex-relay-build
+          echo "TPEX_RELAY_BASE_SHA=$base" >> "$GITHUB_ENV"
 
       - name: Capture exact-date official TPEx datasets
         shell: bash
@@ -431,22 +433,32 @@ jobs:
           set -euo pipefail
           git config user.name 'tpex-official-relay-bot'
           git config user.email 'actions@users.noreply.github.com'
-          git fetch origin market-data-relay:refs/remotes/origin/market-data-relay || true
-          if git show-ref --verify --quiet refs/remotes/origin/market-data-relay; then
-            git checkout -B market-data-relay refs/remotes/origin/market-data-relay
-          else
-            git checkout --orphan market-data-relay
-            git rm -rf . || true
+          git fetch origin refs/heads/market-data-relay:refs/remotes/origin/market-data-relay
+          remote="$(git rev-parse refs/remotes/origin/market-data-relay)"
+          if [ "$remote" != "${TPEX_RELAY_BASE_SHA:?missing verified relay base}" ]; then
+            echo 'RELAY_BASE_CHANGED: refuse stale staging publication' >&2
+            exit 1
           fi
+          git checkout -B market-data-relay "$remote"
           mkdir -p data/market-data/tpex-relay
           cp -a /tmp/tpex-relay-build/data/market-data/tpex-relay/. data/market-data/tpex-relay/
           git add data/market-data/tpex-relay
           if git diff --cached --quiet; then
             echo 'Relay cache unchanged.'
-            exit 0
+          else
+            git commit -m "market-data: refresh exact-date TPEx official relay cache"
+            git push origin HEAD:refs/heads/market-data-relay
           fi
-          git commit -m "market-data: refresh exact-date TPEx official relay cache"
-          git push origin HEAD:refs/heads/market-data-relay
+          expected="$(git rev-parse HEAD)"
+          # No retry or force push after an uncertain publication. Read the remote ref.
+          git fetch origin refs/heads/market-data-relay:refs/remotes/origin/market-data-relay
+          observed="$(git rev-parse refs/remotes/origin/market-data-relay)"
+          if [ "$expected" != "$observed" ]; then
+            echo 'RELAY_PUBLICATION_UNVERIFIED' >&2
+            exit 1
+          fi
+          git diff --exit-code "$observed" -- data/market-data/tpex-relay
+          echo "RELAY_GIT_READBACK_VERIFIED base=$remote commit=$observed"
 
       - name: Enforce report-critical TPEx datasets after publishing
         shell: bash

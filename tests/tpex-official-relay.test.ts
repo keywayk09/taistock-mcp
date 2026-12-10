@@ -70,6 +70,48 @@ assert.match(dailyRelay, /22:45/);
 assert.match(dailyRelay, /group: tpex-official-relay-v2/);
 assert.doesNotMatch(dailyRelay, /grouped\.setdefault\(item\[0\]/);
 assertPythonCompiles("Daily relay", dailyRelay);
+assert.match(dailyRelay, /if: github\.ref == 'refs\/heads\/main'/);
+assert.match(dailyRelay, /TPEX_RELAY_BASE_SHA=\$base/);
+assert.match(dailyRelay, /RELAY_BASE_CHANGED/);
+assert.match(dailyRelay, /RELAY_PUBLICATION_UNVERIFIED/);
+assert.match(dailyRelay, /RELAY_GIT_READBACK_VERIFIED/);
+// Execute the actual workflow publication shell against an isolated local Git remote.
+{
+  const sandbox = fs.mkdtempSync(path.join(process.env.RUNNER_TEMP || "/tmp", "relay-publish-fixture-"));
+  const origin = path.join(sandbox, "origin.git"), work = path.join(sandbox, "work"), stage = path.join(sandbox, "stage");
+  const rel = "data/market-data/tpex-relay";
+  function git(args: string[], cwd = sandbox) {
+    const r = spawnSync("git", args, {cwd, encoding:"utf8"});
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout.trim();
+  }
+  try {
+    git(["init","--bare",origin]);
+    git(["init","-b","market-data-relay",work]);
+    git(["config","user.name","fixture"],work); git(["config","user.email","fixture@example.invalid"],work);
+    fs.mkdirSync(path.join(work,rel),{recursive:true});
+    fs.writeFileSync(path.join(work,rel,"old.json"),"old\n");
+    git(["add","."],work); git(["commit","-m","seed"],work);
+    git(["remote","add","origin",origin],work); git(["push","-u","origin","market-data-relay"],work);
+    const base=git(["rev-parse","HEAD"],work);
+    fs.mkdirSync(path.join(stage,rel),{recursive:true});
+    fs.writeFileSync(path.join(stage,rel,"old.json"),"old\n");
+    fs.writeFileSync(path.join(stage,rel,"new.json"),"new\n");
+    const block=dailyRelay.match(/- name: Publish relay cache branch\n\s+shell: bash\n\s+run: \|\n([\s\S]*?)\n\s+- name: Enforce report-critical/);
+    assert.ok(block);
+    const shell=block[1].split("\n").map(l=>l.replace(/^ {10}/,"")).join("\n").replaceAll("/tmp/tpex-relay-build",stage);
+    const run=(expected:string)=>spawnSync("bash",["-c",shell],{cwd:work,encoding:"utf8",env:{...process.env,TPEX_RELAY_BASE_SHA:expected}});
+    const first=run(base); assert.equal(first.status,0,first.stderr); assert.match(first.stdout,/RELAY_GIT_READBACK_VERIFIED/);
+    const tip=git(["rev-parse","HEAD"],work); assert.notEqual(tip,base);
+    assert.equal(git(["--git-dir",origin,"show",tip+":"+rel+"/new.json"]),"new");
+    const noop=run(tip); assert.equal(noop.status,0,noop.stderr); assert.match(noop.stdout,/RELAY_GIT_READBACK_VERIFIED/);
+    assert.equal(git(["rev-parse","HEAD"],work),tip);
+    const stale=run(base); assert.notEqual(stale.status,0); assert.match(stale.stderr,/RELAY_BASE_CHANGED/);
+    assert.equal(git(["--git-dir",origin,"rev-parse","refs/heads/market-data-relay"]),tip);
+    console.log("Relay publication actual shell: push/readback, no-op readback and stale-base rejection PASS");
+  } finally {fs.rmSync(sandbox,{recursive:true,force:true});}
+}
+
 
 // Cloudflare recovery must not rely only on the retired legacy PHP SBL endpoint.
 // The recovery order is direct OpenAPI -> immutable relay -> modern exact-date official JSON
