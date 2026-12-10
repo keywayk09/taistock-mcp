@@ -6,6 +6,7 @@ on:
       - '.github/workflows/diamond-tpex-master-live-preflight.yml'
       - 'scripts/capture-tpex-company-master-relay.py'
       - 'scripts/diamond-official-isin-live-preflight.ts'
+      - 'scripts/diamond-tdcc-roster-preflight.py'
       - 'scripts/capture-official-isin-relay.ts'
       - 'src/v6/tpex-company-master-recovery.ts'
       - 'src/v6/official-isin-mis.ts'
@@ -31,6 +32,8 @@ jobs:
           set -euo pipefail
           python3 scripts/capture-tpex-company-master-relay.py --self-test
           node --experimental-strip-types tests/official-isin-mis.test.ts
+      - name: Discover independent official TDCC roster (diagnostic only)
+        run: python3 scripts/diamond-tdcc-roster-preflight.py
       - name: Pin Taipei date and verify included cache capacity
         id: capacity
         shell: bash
