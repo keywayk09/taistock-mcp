@@ -737,6 +737,19 @@ import {createCompletedSessionLoader,optionalCompletedSessionRanking} from "../s
  assert.equal((await optionalCompletedSessionRanking(date,"gainers",20,false,bad,()=>now))?.status,"UNAVAILABLE");
  assert.equal((await optionalCompletedSessionRanking(date,"gainers",20,false,bad,()=>now))?.status,"UNAVAILABLE");assert.equal(failed,1);
  now+=30001;await optionalCompletedSessionRanking(date,"gainers",20,false,bad,()=>now);assert.equal(failed,2);
+ // Exhausted primary response budget must not start another network read.
+ let slowCalls=0;let release!:()=>void;
+ const pending=new Promise<void>(resolve=>{release=resolve;});
+ const slow=createCompletedSessionLoader(async()=>{slowCalls++;await pending;return q;},()=>now);
+ const exhausted=await optionalCompletedSessionRanking(date,"volume",20,false,slow,()=>now,0);
+ assert.equal(exhausted?.status,"UNAVAILABLE");assert.equal(exhausted?.data,null);assert.equal(slowCalls,0);
+ const timed=await optionalCompletedSessionRanking(date,"volume",20,false,slow,()=>now,5);
+ assert.equal(timed?.status,"UNAVAILABLE");assert.equal(timed?.decision_eligible,false);assert.equal(slowCalls,1);
+ const next=optionalCompletedSessionRanking(date,"volume",20,false,slow,()=>now,1000);
+ release();assert.equal((await next)?.status,"COMPLETED_SESSION_DISPLAY_ONLY");assert.equal(slowCalls,1);
+ assert.equal((await optionalCompletedSessionRanking(date,"volume",20,false,slow,()=>now,1000))?.status,"COMPLETED_SESSION_DISPLAY_ONLY");assert.equal(slowCalls,1);
+ assert.match(stable,/remainingDisplayBudget=responseBudget-\(performance.now\(\)-requestStarted\)/);
+ console.log("Completed-session optional response budget, zero-call exhaustion and late single-flight recovery: PASS");
  assert.match(stable,/otc_completed_session_display:completedSession/);
  assert.match(stable,/full_market_usable:results.length===2&&results.every\(row=>row.decision_eligible\)/);
 }

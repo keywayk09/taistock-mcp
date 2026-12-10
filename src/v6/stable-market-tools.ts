@@ -592,6 +592,8 @@ export async function loadScopedMarketRankings(
   topN: number,
   loader: (market: LegacyMarket) => Promise<MarketSnapshot> = loadScopedMarket,
 ) {
+  const requestStarted=performance.now();
+  const responseBudget=markets.includes("TSE")?95_000:55_000;
   const defaultLoader=loader===loadScopedMarket;
   // A two-market request shares OTC work and sequences listed MIS fallback,
   // so the existing five-way OTC fan-out cannot compete with three listed calls.
@@ -621,7 +623,8 @@ export async function loadScopedMarketRankings(
   // Optional after-close display is isolated from current quote eligibility.
   // Only the real default reader may trigger external I/O, never fixture loaders.
   const otc=results.find(row=>row.market==="OTC");
-  const completedSession=defaultLoader&&otc?await optionalCompletedSessionRanking(result.requested_date,ranking,topN,otc.ranking_eligible):null;
+  const remainingDisplayBudget=responseBudget-(performance.now()-requestStarted);
+  const completedSession=defaultLoader&&otc?await optionalCompletedSessionRanking(result.requested_date,ranking,topN,otc.ranking_eligible,undefined,undefined,remainingDisplayBudget):null;
   const ready=results.filter(row=>row.status==="READY").length;
   const status=ready===results.length&&ready>0?"READY":ready>0||results.some(row=>row.status==="PARTIAL")?"PARTIAL":result.status;
   const partial_errors=results.flatMap(row=>row.errors.map(error=>row.market+":"+error));

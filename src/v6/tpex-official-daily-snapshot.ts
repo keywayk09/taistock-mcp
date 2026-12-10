@@ -1,4 +1,5 @@
 // Shared official daily JSON transport and normalization, completed-session research only.
+import {boundedOptionalRead} from "./bounded-optional-read.ts";
 import {normalizeSnapshotDate} from "./market-snapshot-date.ts";
 import {isOrdinaryStock,rankingRows} from "./mis-price-identity.ts";
 import {loadSharedOfficialIsin,ISIN_MINIMUM} from "./official-isin-mis.ts";
@@ -111,10 +112,18 @@ export function createCompletedSessionLoader(load=loadQualifiedTpexCompletedSess
 export const loadSharedCompletedSession=createCompletedSessionLoader();
 // Separate display field only: never changes READY, current_date_eligible,
 // decision_eligible or full_market_usable of the current-quote path.
-export async function optionalCompletedSessionRanking(date:string,ranking:CompletedSessionRanking,topN:number,currentRankingEligible:boolean,loader=loadSharedCompletedSession,clock=Date.now){
+export const COMPLETED_SESSION_DISPLAY_MAX_WAIT_MS=12_000;
+export async function optionalCompletedSessionRanking(date:string,ranking:CompletedSessionRanking,topN:number,currentRankingEligible:boolean,loader=loadSharedCompletedSession,clock=Date.now,remainingMs=COMPLETED_SESSION_DISPLAY_MAX_WAIT_MS){
   if(currentRankingEligible||!isTpexCloseWindow(date,clock()))return null;
+  const unavailable=(reason:string)=>({date,status:"UNAVAILABLE" as const,reason,data:null,decision_eligible:false as const,intraday_eligible:false as const,production_eligible:false as const});
+  const budget=Math.min(COMPLETED_SESSION_DISPLAY_MAX_WAIT_MS,Math.floor(remainingMs));
+  if(!Number.isFinite(budget)||budget<=0)return unavailable("COMPLETED_SESSION_RESPONSE_BUDGET_EXHAUSTED");
   try{
-    const value=await loader(date);
+    // Bound response wait, not transport lifetime. The shared loader retains
+    // its single flight and may finish in the background within source limits.
+    const result=await boundedOptionalRead(async()=>({value:await loader(date)}),budget,reason=>({reason}));
+    if("reason" in result)return unavailable(result.reason);
+    const value=result.value;
     if(!isTpexCloseWindow(date,clock())||value.date!==date||!value.after_close_research_eligible||value.rows.length!==value.classified||value.decision_eligible!==false||value.intraday_eligible!==false||value.production_eligible!==false)throw Error("TPEX_COMPLETED_SESSION_DISPLAY_CONTRACT");
     const {rows,...receipt}=value;
     return {...receipt,status:"COMPLETED_SESSION_DISPLAY_ONLY" as const,data:rankingRows(rows,ranking,topN),decision_eligible:false as const,intraday_eligible:false as const};
