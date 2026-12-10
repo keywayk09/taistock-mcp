@@ -1,5 +1,7 @@
 import { normalizeSnapshotDate } from "./market-snapshot-date.ts";
 import { loadMisBatchesWithRecovery } from "./mis-batch-recovery.ts";
+import { resolveMisPriceIdentity, isOrdinaryStock } from "./mis-price-identity.ts";
+import type { MarketSnapshot, StableSnapshotRow } from "./stable-market-tools.ts";
 
 export type IsinMarket = "tse"|"otc";
 export type IsinCompany = {symbol:string;name:string;sector:string;isin:string};
@@ -8,12 +10,12 @@ export const ISIN_ROOT="https://isin.twse.com.tw/isin/C_public.jsp?strMode=";
 export const ISIN_MINIMUM={tse:1065,otc:881} as const;
 export const ISIN_MAX_BYTES=12_000_000;
 export const ISIN_COMPLETENESS=0.98;
-const labels={tse:new Set(["上市","上市創新板","創新板上市","上市(創新板)","上市（創新板）"]),otc:new Set(["上櫃"])};
+const labels={tse:new Set(["上市","創新板","上市創新板","創新板上市","上市(創新板)","上市（創新板）"]),otc:new Set(["上櫃"])};
 function cell(v:string){
   return v.replace(/<[^>]*>/g," ").replace(/&nbsp;|&#160;|&#xA0;/gi," ").replace(/&amp;/g,"&").replace(/\s+/g," ").trim();
 }
 const ordinary=(code:string,name:string)=>/^[1-9]\d{3}$/.test(code)&&!!name&&!/(ETF|ETN|指數|債券|債|權證|正2|反1|槓桿|特別股)/i.test(name);
-export function parseOfficialIsin(html:string,market:IsinMarket,date:string,minimum=ISIN_MINIMUM[market]):IsinRoster{
+export function parseOfficialIsin(html:string,market:IsinMarket,date:string,minimum:number=ISIN_MINIMUM[market]):IsinRoster{
   if(!html||html.length>ISIN_MAX_BYTES)throw Error("ISIN_BODY_LIMIT");
   const dates=new Set([...cell(html).matchAll(/(?:最近更新日期|更新日期)\s*[:：]?\s*(\d{4}\/\d{1,2}\/\d{1,2})/g)].map(x=>{
     const [y,m,d]=x[1].split("/");return y+"-"+m.padStart(2,"0")+"-"+d.padStart(2,"0");
@@ -58,12 +60,9 @@ export async function loadOfficialIsin(market:IsinMarket,date:string,fetcher:typ
   return parseOfficialIsin(html,market,date);
 }
 type Raw=Record<string,unknown>;
-function number(v:unknown){const s=String(v??"").trim().replace(/,/g,"");if(!/^[+-]?\d+(?:\.\d+)?$/.test(s))return null;const n=Number(s);return Number.isFinite(n)?n:null;}
-const positive=(v:unknown)=>{const n=number(v);return n!==null&&n>0?n:null;};
 export function strictMisTrade(raw:Raw){
-  const z=positive(raw.z),y=positive(raw.y),o=positive(raw.o),h=positive(raw.h),l=positive(raw.l),v=number(raw.v);
-  if(z===null||y===null||h===null||l===null||h<l||z<l||z>h||v===null||v<=0||(o!==null&&(o<l||o>h)))return null;
-  return {open:o,high:h,low:l,close:z,previous_close:y,change:z-y,change_percent:Math.round((z/y-1)*10000)/100,trade_volume:v*1000,trade_value:z*v*1000,trade_value_basis:"last_x_volume_estimate" as const};
+  const price=resolveMisPriceIdentity(raw);
+  return price.price_status==="TRADE_VERIFIED"&&price.previous_close!==null?price:null;
 }
 export function inspectIsinMisRows(raw:Raw[],roster:IsinRoster){
   const meta=new Map(roster.rows.map(x=>[x.symbol,x]));const grouped=new Map<string,Raw[]>();const errors:string[]=[];
@@ -103,4 +102,50 @@ export async function loadIsinMisRows(roster:IsinRoster,load=(market:IsinMarket,
   out.results.forEach((r,i)=>{if(r.status==="fulfilled")raw.push(...r.value);else errors.push("MIS_BATCH_"+(i+1)+":"+String(r.reason));});
   const quality=inspectIsinMisRows(raw,roster);
   return {rows:quality.rows,errors:[...errors,...quality.errors],recovered:out.recovered,raw_count:raw.length,roster_count:roster.rows.length,publication_date:roster.publication_date};
+}
+
+export type IsinMisResult=Awaited<ReturnType<typeof loadIsinMisRows>>;
+export function buildIsinMisSnapshot(roster:IsinRoster,result:IsinMisResult):MarketSnapshot{
+  const market=roster.market==="tse"?"TWSE":"TPEx";
+  const provider=roster.market==="tse"?"TWSE_ISIN_MIS_TSE":"TWSE_ISIN_MIS_OTC";
+  const rows:StableSnapshotRow[]=[];
+  const errors=[...result.errors];
+  const meta=new Map(roster.rows.map(x=>[x.symbol,x]));
+  const seen=new Set<string>();
+  if(result.roster_count!==roster.rows.length||result.publication_date!==roster.publication_date)errors.push("ISIN_RESULT_IDENTITY");
+  for(const item of result.rows){
+    const symbol=String(item.raw.c??"");
+    const company=meta.get(symbol);
+    if(!company||seen.has(symbol)||item.raw.ex!==roster.market||normalizeSnapshotDate(item.raw.d)!==roster.publication_date){errors.push("ISIN_SNAPSHOT_IDENTITY:"+symbol);continue;}
+    seen.add(symbol);
+    const name=String(item.raw.n??item.raw.nf??company.name).trim();
+    if(!isOrdinaryStock(symbol,name)){errors.push("ISIN_SNAPSHOT_NAME:"+symbol);continue;}
+    const price=resolveMisPriceIdentity(item.raw);
+    // Retain the explicit unknown-price/known-volume status from PR281.
+    // Never synthesize last trade from previous close, pz, or an order book.
+    if(price.close===null&&price.trade_volume===null)continue;
+    rows.push({market,symbol,name,sector:company.sector,...price,
+      last_updated:[item.raw.d,item.raw.t].filter(Boolean).join(" "),
+      source:"TWSE exact-date ISIN roster + TWSE MIS "+roster.market+" quotes"});
+  }
+  const expected=roster.rows.length;
+  if(!expected||rows.length/expected<ISIN_COMPLETENESS)errors.push("ISIN_NORMALIZED_COVERAGE:"+rows.length+"/"+expected);
+  return {market,provider:rows.length?provider:"UNAVAILABLE",rows,raw_count:result.raw_count,normalized_count:rows.length,
+    expected_roster_count:expected,errors,fallback_errors:result.recovered};
+}
+export async function loadOfficialIsinSnapshot(market:IsinMarket,date:string,
+  rosterLoader=loadOfficialIsin,quoteLoader=loadIsinMisRows):Promise<MarketSnapshot>{
+  const roster=await rosterLoader(market,date);
+  if(roster.market!==market||roster.publication_date!==date||roster.rows.length<ISIN_MINIMUM[market])throw Error("ISIN_ROSTER_CONTRACT");
+  return buildIsinMisSnapshot(roster,await quoteLoader(roster));
+}
+export async function selectListedIsinFallback(primary:MarketSnapshot,date:string,load:()=>Promise<MarketSnapshot>):Promise<MarketSnapshot>{
+  if(!primary.errors.length&&primary.rows.length&&primary.rows.every(r=>normalizeSnapshotDate(r.last_updated)===date))return primary;
+  try{
+    const next=await load();
+    if(next.market==="TWSE"&&next.errors.length===0&&next.expected_roster_count!==undefined&&next.normalized_count/next.expected_roster_count>=ISIN_COMPLETENESS&&next.rows.every(r=>normalizeSnapshotDate(r.last_updated)===date)){
+      return {...next,fallback_errors:[...(next.fallback_errors??[]),...(primary.errors??[]),"TWSE_DAILY_NOT_CURRENT"]};
+    }
+    return {...primary,fallback_errors:[...(primary.fallback_errors??[]),...next.errors,"TWSE_ISIN_FALLBACK_INELIGIBLE"]};
+  }catch(e){return {...primary,fallback_errors:[...(primary.fallback_errors??[]),"TWSE_ISIN_FALLBACK:"+(e instanceof Error?e.message:String(e))]};}
 }

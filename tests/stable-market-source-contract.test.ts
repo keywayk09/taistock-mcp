@@ -19,7 +19,7 @@ assert.match(stable, /const MIN_TPEX_COMPLETENESS_RATIO = 0\.98/);
 assert.match(stable, /completenessRatio < MIN_TPEX_COMPLETENESS_RATIO/);
 assert.match(stable, /twse\.errors\.length === 0/);
 assert.match(stable, /tpex\.errors\.length === 0/);
-assert.match(stable, /const breadth = universe\?\.usable && stableUniverseDateQuality\(universe\)\.current_date_eligible \? aggregateMarket\(universe\.rows\) : null/);
+assert.match(stable, /const breadth = universe\?\.usable && stableUniverseDateQuality\(universe\)\.current_date_eligible && priceQuality\?\.price_eligible \? aggregateMarket\(universe\.rows\) : null/);
 
 // Permanent regression guard: these historically blocked Cloudflare egress or
 // required a broken token. They may remain elsewhere for optional/individual
@@ -102,7 +102,7 @@ console.log("TPEx bounded retry and source error retention: PASS");
 
 
 import { resolveScopedMarketRankings } from "../src/v6/scoped-market-ranking.ts";
-assert.match(stable, /resolveScopedMarketRankings\(markets, MIN_COVERAGE, loader/);
+assert.match(stable, /resolveScopedMarketRankings\(markets, MIN_COVERAGE, async market=>\{\s*const snapshot=await loader\(market\);\s*qualityByMarket.set\(market,inspectMarketPriceQuality\(snapshot.rows,0\.98,snapshot.expected_roster_count\)\);\s*return snapshot;/);
 assert.match(stable, /await loadScopedMarketRankings\(markets, ranking, top_n\)/);
 {
   const calls: string[] = [];
@@ -295,6 +295,56 @@ import {loadMisBatchesWithRecovery,MIS_FIRST_TIMEOUT_MS,MIS_RETRY_TIMEOUT_MS} fr
 }
 console.log("MIS targeted failed-batch recovery, concurrency bound and broad outage fail-closed: PASS");
 
+{
+  // Replay the observed 5/9 transient failures, with 395 initially valid rows.
+  // Fixture only: no claim of live source recovery.
+  const batches=Array.from({length:9},(_,i)=>Array.from({length:100},(_,j)=>String(1000+100*i+j)));
+  const failed=new Set(["1000","1200","1400","1500","1800"]);
+  let calls=0,splitCalls=0,splitActive=0,splitPeak=0;
+  const recovered=await loadMisBatchesWithRecovery(batches,5,async(symbols,timeout)=>{
+    calls++;
+    if(symbols.length===100){
+      if(failed.has(symbols[0]))throw new DOMException("initial timeout","TimeoutError");
+      return symbols[0]==="1100"?symbols.slice(0,95):symbols;
+    }
+    assert.equal(symbols.length,50);assert.equal(timeout,4_000);
+    assert.ok(failed.has(String(Math.floor(Number(symbols[0])/100)*100)));
+    splitCalls++;splitActive++;splitPeak=Math.max(splitPeak,splitActive);
+    await Promise.resolve();splitActive--;
+    return symbols;
+  });
+  const rows=recovered.results.flatMap(r=>r.status==="fulfilled"?r.value:[]);
+  assert.equal(calls,19);assert.equal(splitCalls,10);assert.equal(splitPeak,3);
+  assert.equal(rows.length,895);assert.equal(new Set(rows).size,895);
+  assert.equal(recovered.recovered.length,5);assert.equal(recovered.partialRows.length,0);
+  const partial=await loadMisBatchesWithRecovery(batches,5,async symbols=>{
+    if(symbols.length===100&&failed.has(symbols[0]))throw new DOMException("initial timeout","TimeoutError");
+    if(symbols[0]==="1050")throw new DOMException("split timeout","TimeoutError");
+    return symbols;
+  });
+  assert.equal(partial.results[0].status,"rejected");
+  assert.equal(partial.partialRows.length,50);
+  assert.equal(partial.recovered.length,4);
+  assert.equal(partial.results.flatMap(r=>r.status==="fulfilled"?r.value:[]).length+partial.partialRows.length,850);
+  let semanticCalls=0;
+  const mixed=await loadMisBatchesWithRecovery(batches,5,async symbols=>{
+    if(symbols[0]==="1000"){semanticCalls++;throw Error("TWSE MIS OTC returned invalid JSON");}
+    if(symbols.length===100&&failed.has(symbols[0]))throw new DOMException("initial timeout","TimeoutError");
+    return symbols;
+  });
+  assert.equal(semanticCalls,1);assert.equal(mixed.results[0].status,"rejected");
+  assert.equal(mixed.recovered.length,4);
+  let broadCalls=0;
+  const broad=await loadMisBatchesWithRecovery(batches,5,async symbols=>{
+    broadCalls++;if(Number(symbols[0])<1600)throw new DOMException("broad outage","TimeoutError");
+    return symbols;
+  });
+  assert.equal(broadCalls,9);assert.equal(broad.recovered.length,0);
+}
+assert.match(stable,/const raw: Obj\[\] = \[\.\.\.partialRows\]/);
+console.log("MIS five-failure split recovery, partial preservation and bounded outage: PASS");
+
+
 import {parseTpexMasterRelay,loadTpexCompanyMasterRelay,TPEX_COMPANY_MASTER_JSON} from "../src/v6/tpex-company-master-recovery.ts";
 {
  const day="2026-12-07";
@@ -392,3 +442,54 @@ import { selectTwseDatedSnapshot } from "../src/v6/twse-dated-market-fallback.ts
   assert.equal(await selectTwseDatedSnapshot(invalid,new Map(),400,now,async()=>{throw Error("unexpected");}),invalid);
   console.log("TWSE latest completed historical display, 98% coverage and no current-date promotion: PASS");
 }
+
+import {resolveMisPriceIdentity,inspectMarketPriceQuality} from "../src/v6/mis-price-identity.ts";
+import {normalizeMisOtcRow,rankingRows} from "../src/v6/mis-price-identity.ts";
+{
+  // Fixed public MIS observation 2026-12-10 11:44 Taipei.
+  const raw=[
+    {c:"1815",z:"-",pz:"-",y:"110.0000",o:"116.0000",h:"118.5000",l:"112.0000",v:"56017"},
+    {c:"3105",z:"-",pz:"-",y:"561.0000",o:"600.0000",h:"602.0000",l:"555.0000",v:"30006"},
+    {c:"6274",z:"-",pz:"-",y:"651.0000",o:"681.0000",h:"716.0000",l:"652.0000",v:"15079"},
+  ];
+  const rows=raw.map(resolveMisPriceIdentity);
+  for(const r of rows){
+    assert.equal(r.close,null);assert.equal(r.change,null);assert.equal(r.change_percent,null);
+    assert.equal(r.trade_value,null);assert.equal(r.price_status,"TRADE_PRICE_UNAVAILABLE");
+    assert.ok(r.trade_volume!==null&&r.trade_volume>0);
+  }
+  assert.equal(rows[0].trade_volume,56017000);
+  const q=inspectMarketPriceQuality(rows);
+  assert.equal(q.volume_eligible,true);assert.equal(q.price_eligible,false);assert.equal(q.unknown_price,3);
+  const real=resolveMisPriceIdentity({...raw[0],z:"116.5000"});
+  assert.equal(real.close,116.5);assert.equal(real.change,6.5);assert.equal(real.change_percent,5.91);
+  assert.equal(real.price_status,"TRADE_VERIFIED");
+  const bad=resolveMisPriceIdentity({...raw[0],z:"110.0000"});
+  assert.equal(bad.close,null);assert.equal(bad.price_status,"PRICE_IDENTITY_INVALID");
+  const unverified=resolveMisPriceIdentity({...raw[0],pz:"116.5000"});
+  assert.equal(unverified.close,null);
+  const noTrade=resolveMisPriceIdentity({...raw[0],v:"0",z:"116.5"});
+  assert.equal(noTrade.close,null);assert.equal(noTrade.trade_value,0);assert.equal(noTrade.price_status,"NO_TRADE");
+  assert.equal(inspectMarketPriceQuality([real,noTrade]).price_eligible,true);
+  assert.equal(inspectMarketPriceQuality([...Array(97).fill(real),...Array(3).fill(rows[0])]).price_eligible,false);
+  assert.equal(inspectMarketPriceQuality([...Array(98).fill(real),...Array(2).fill(rows[0])]).price_eligible,true);
+  const normalized=raw.map(r=>normalizeMisOtcRow({...r,ex:"otc",d:"20261210",t:"11:44:24"},{symbol:r.c,name:"Fixture",sector:""}));
+  assert.ok(normalized.every(r=>r!==null));
+  const validRows=normalized.filter((r):r is StableSnapshotRow=>r!==null);
+  assert.equal(rankingRows(validRows,"volume",3).length,3);
+  assert.equal(rankingRows(validRows,"volume",3)[0].close,null);
+  assert.equal(rankingRows(validRows,"gainers",3).length,0);
+  assert.equal(rankingRows(validRows,"value",3).length,0);
+  assert.equal(aggregateMarket(validRows).stocks,0);
+}
+const misPriceSource=readFileSync("src/v6/mis-price-identity.ts","utf8");
+assert.doesNotMatch(stable+misPriceSource,/numberValue\(raw.z\)\s*\?\?\s*numberValue\(raw.pz\)/);
+assert.match(misPriceSource,/const candidate=positive\(raw.z\)/);
+assert.match(stable,/normalizeMisOtcRow\(item,\s*fallback\)/);
+assert.match(stable,/RANKING_METRIC_COVERAGE_INCOMPLETE/);
+console.log("MIS observed missing trade prices, retained volume and independent coverage gates: PASS");
+
+assert.match(stable,/loadOfficialIsinSnapshot\("otc",taipeiSnapshotDate\(\)\)/);
+assert.match(stable,/loadOfficialIsinSnapshot\("tse",date\)/);
+assert.match(stable,/await otcPromise/);
+assert.match(entry,/full_market_scan_authorized_extension: "EXACT_DATE_TWSE_ISIN_MIS_BACKUP/);

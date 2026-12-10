@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import {parseOfficialIsin,loadOfficialIsin,inspectIsinMisRows,strictMisTrade,loadIsinMisRows} from "../src/v6/official-isin-mis.ts";
+import {parseOfficialIsin,loadOfficialIsin,inspectIsinMisRows,strictMisTrade,loadIsinMisRows,buildIsinMisSnapshot,selectListedIsinFallback} from "../src/v6/official-isin-mis.ts";
 const date="2026-12-10";
 const line=(code:string,isin:string,market="上櫃",listed="2020/01/01",cfi="ESVUFR")=>"<tr><td>"+code+"　測試</td><td>"+isin+"</td><td>"+listed+"</td><td>"+market+"</td><td>半導體</td><td>"+cfi+"</td></tr>";
 const page=(rows:string,day="2026/12/10")=>"<html>最近更新日期: "+day+"<table>"+rows+"</table></html>";
@@ -23,3 +23,24 @@ const out=await loadIsinMisRows(roster,async(m,c)=>c.map(x=>({...row,c:x,ex:m}))
 assert.equal(out.rows.length,2);assert.deepEqual(out.errors,[]);
 await assert.rejects(loadOfficialIsin("otc",date,async()=>new Response("blocked",{status:302})),/HTTP_302/);
 console.log("Official ISIN date, market, identity, strict MIS trade and coverage gates: PASS");
+
+import {inspectMarketPriceQuality} from "../src/v6/mis-price-identity.ts";
+const snapshot=buildIsinMisSnapshot(roster,out);
+assert.equal(snapshot.provider,"TWSE_ISIN_MIS_OTC");
+assert.equal(snapshot.expected_roster_count,2);
+assert.equal(inspectMarketPriceQuality(snapshot.rows,0.98,snapshot.expected_roster_count).price_eligible,true);
+const unknown=await loadIsinMisRows(roster,async(m,c)=>c.map(x=>({...row,c:x,ex:m,z:"-",v:"12"})));
+const partial=buildIsinMisSnapshot(roster,unknown);
+assert.equal(partial.normalized_count,2);
+assert.equal(partial.rows[0].close,null);
+assert.equal(inspectMarketPriceQuality(partial.rows,0.98,2).price_eligible,false);
+assert.equal(inspectMarketPriceQuality(partial.rows,0.98,2).volume_eligible,true);
+assert.equal(inspectMarketPriceQuality(snapshot.rows,0.98,3).price_eligible,false);
+const listedRoster=parseOfficialIsin(page(line("2330","TW0002330008","上市")+line("1234","TW0001234001","上市創新板")),"tse",date,2);
+const listed=buildIsinMisSnapshot(listedRoster,await loadIsinMisRows(listedRoster,async(m,c)=>c.map(x=>({...row,c:x,ex:m}))));
+assert.equal(listed.provider,"TWSE_ISIN_MIS_TSE");
+const stale={...listed,provider:"OLD_DAILY",rows:listed.rows.map(r=>({...r,last_updated:"2026-12-09"}))};
+assert.equal((await selectListedIsinFallback(stale,date,async()=>listed)).provider,"TWSE_ISIN_MIS_TSE");
+assert.equal((await selectListedIsinFallback(stale,date,async()=>({...listed,errors:["PARTIAL"]}))).provider,"OLD_DAILY");
+assert.equal((await selectListedIsinFallback(listed,date,async()=>{throw Error("unexpected fallback")})).provider,"TWSE_ISIN_MIS_TSE");
+console.log("Official ISIN production snapshot, full roster price gate, listed arbitration: PASS");

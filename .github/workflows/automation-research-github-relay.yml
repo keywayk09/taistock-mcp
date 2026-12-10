@@ -19,41 +19,34 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - name: Checkout relay branch
+      - name: Checkout current relay branch
         uses: actions/checkout@v4
         with:
+          ref: ${{ github.ref }}
           fetch-depth: 2
 
-      - name: Process create-only relay requests
+      - name: Drain pending create-only requests and publish each receipt
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p runtime/automation-research-relay/responses
-
-          mapfile -t requests < <(
-            git diff-tree --no-commit-id --name-only -r "$GITHUB_SHA" \
-              | grep '^runtime/automation-research-relay/requests/.*\.json$' || true
-          )
-
-          if [ "${#requests[@]}" -eq 0 ]; then
-            echo 'No relay request in this commit.'
-            exit 0
-          fi
-
-          for request in "${requests[@]}"; do
-            node scripts/automation-research-github-relay-v2.mjs "$request"
-          done
-
-      - name: Commit relay responses to relay branch only
-        shell: bash
-        run: |
-          set -euo pipefail
-          git add runtime/automation-research-relay/responses
-          if git diff --cached --quiet; then
-            echo 'No new relay response to commit.'
-            exit 0
-          fi
+          case "$GITHUB_REF_NAME" in automation-research-relay*) ;; *) exit 78 ;; esac
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git commit -m 'relay: write automation research response'
-          git push origin "HEAD:${GITHUB_REF_NAME}"
+          mkdir -p runtime/automation-research-relay/responses
+          # Use the latest branch and all tracked requests, not just the tip diff.
+          # A later push event can recover requests skipped by a replaced queued run.
+          node scripts/automation-research-relay-pending.mjs > /tmp/diamond-relay-pending.txt
+          mapfile -t requests < /tmp/diamond-relay-pending.txt
+          for request in "${requests[@]}"; do
+            node scripts/automation-research-github-relay-v2.mjs "$request"
+            id="$(basename "$request" .json)"
+            git add -- "runtime/automation-research-relay/responses/$id"
+            if git diff --cached --quiet; then
+              echo "No new receipt for $id."
+              continue
+            fi
+            git commit -m "relay: write automation research response $id"
+            # Preserve branch history and fail closed on a concurrent external push.
+            git push origin "HEAD:$GITHUB_REF_NAME"
+          done
+          echo "Relay queue drained: ${#requests[@]} pending requests processed."
