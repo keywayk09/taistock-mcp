@@ -40,6 +40,9 @@ def normalize(raw, day):
 
 def make_envelope(raw, csv_rows, day, minimum=MINIMUM):
     rows = normalize(raw, day)
+    expected = f"{day.year-1911}{day.month:02d}{day.day:02d}"
+    if not csv_rows or any(str(r.get("出表日期", "")).strip() != expected for r in csv_rows):
+        raise ValueError("MASTER_CSV_DATE")
     ids = [str(r["公司代號"]).strip() for r in csv_rows if ordinary(str(r["公司代號"]).strip(), str(r["公司簡稱"]).strip())]
     if len(ids) != len(set(ids)) or set(ids) != set(rows) or len(rows) < minimum:
         raise ValueError("MASTER_ID_SET_MISMATCH")
@@ -84,20 +87,31 @@ def capture(root, day):
     tmp.replace(path)
     print("TPEx company master relay verified", day, envelope["row_count"], envelope["sha256"])
 
+def master_publication_day(now=None):
+    now = now if now is not None else dt.datetime.now(ZoneInfo("Asia/Taipei"))
+    day = now.astimezone(ZoneInfo("Asia/Taipei")).date()
+    while day.weekday() >= 5:
+        day -= dt.timedelta(days=1)
+    return day
+
 def self_test():
     day = dt.date(2026, 12, 7)
     raw = [{"Date":"1151207","SecuritiesCompanyCode":"5347","CompanyAbbreviation":"世界","SecuritiesIndustryCode":"24"}]
-    csv_rows = [{"公司代號":"5347","公司簡稱":"世界"}]
+    csv_rows = [{"出表日期":"1151207","公司代號":"5347","公司簡稱":"世界"}]
     e = make_envelope(raw,csv_rows,day,1)
     assert e["row_count"] == 1 and e["csv_count"] == 1 and e["intersection_count"] == 1
     assert hashlib.sha256(e["payload"].encode()).hexdigest() == e["sha256"]
-    for bad, c in [(raw+raw,csv_rows),([dict(raw[0],Date="1151204")],csv_rows),(raw,[{"公司代號":"5348","公司簡稱":"錯"}])]:
+    for bad, c in [(raw+raw,csv_rows),([dict(raw[0],Date="1151204")],csv_rows),(raw,[{"出表日期":"1151207","公司代號":"5348","公司簡稱":"錯"}]),(raw,[dict(csv_rows[0],出表日期="1151204")]),(raw,[{"公司代號":"5347","公司簡稱":"世界"}]),(raw,csv_rows+[dict(csv_rows[0],出表日期="1151206")])]:
         try:
             make_envelope(bad,c,day,1)
         except ValueError:
             continue
         raise AssertionError("invalid master accepted")
-    print("TPEx company master writer fixture PASS")
+    tz = ZoneInfo("Asia/Taipei")
+    for timestamp, expected in [("2026-12-10T08:00:00","2026-12-10"),("2026-12-10T16:59:00","2026-12-10"),("2026-12-10T17:00:00","2026-12-10"),("2026-12-14T00:05:00","2026-12-14"),("2026-12-12T08:00:00","2026-12-11"),("2026-12-13T23:59:00","2026-12-11")]:
+        assert master_publication_day(dt.datetime.fromisoformat(timestamp).replace(tzinfo=tz)).isoformat() == expected
+    assert master_publication_day(dt.datetime.fromisoformat("2026-12-09T16:05:00+00:00")).isoformat() == "2026-12-10"
+    print("TPEx company master writer fixture PASS; publication date independent of completed chip session")
 
 if __name__ == "__main__":
     if sys.argv[1] == "--self-test":
@@ -108,9 +122,7 @@ if __name__ == "__main__":
             if day.weekday() >= 5:
                 raise ValueError("MASTER_PINNED_DATE_NOT_WEEKDAY")
         else:
-            day = dt.datetime.now(ZoneInfo("Asia/Taipei")).date()
-            while day.weekday() >= 5:
-                day -= dt.timedelta(days=1)
+            day = master_publication_day()
         try:
             capture(pathlib.Path(sys.argv[1]), day)
         except Exception as exc:
