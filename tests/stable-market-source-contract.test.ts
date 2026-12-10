@@ -687,5 +687,14 @@ import {compareTpexCompletedSession} from "../src/v6/tpex-official-close.ts";
  assert.equal(compareTpexCompletedSession(csv,[trade,{...zero,name:"Wrong"}],roster,date,after).mismatched[0].reason,"NAME");
  assert.throws(()=>compareTpexCompletedSession(csv,[trade,{...zero,last_updated:"2026-12-09"}],roster,date,after),/IDENTITY/);
  assert.throws(()=>compareTpexCompletedSession(csv,[trade,zero],roster,date,after-1),/WINDOW/);
+ const foreign={...trade,symbol:"9999",name:"外部普通股"};
+ assert.throws(()=>compareTpexCompletedSession(csv,[trade,zero,foreign],roster,date,after),/IDENTITY/);
+ const foreignCsv=parseTpexOfficialClose(header+"115/12/10,1815,富喬,113,+3,116,118.5,112,1000,113000,1\n115/12/10,3115,富榮綱,----,----,----,----,----,0,0,0\n115/12/10,9999,外部普通股,113,+3,116,118.5,112,1000,113000,1\n",date,roster.map(x=>x.symbol));
+ assert.equal(foreignCsv.classified_of_requested,1);
+ assert.deepEqual(foreignCsv.unexpected_ordinary,["9999"]);
+ assert.throws(()=>compareTpexCompletedSession(foreignCsv,[trade,zero],roster,date,after),/CSV_UNEXPECTED/);
+ const etfCsv=parseTpexOfficialClose(header+"115/12/10,1815,富喬,113,+3,116,118.5,112,1000,113000,1\n115/12/10,3115,富榮綱,----,----,----,----,----,0,0,0\n115/12/10,0050,ETF,113,+3,116,118.5,112,1000,113000,1\n",date,roster.map(x=>x.symbol));
+ assert.deepEqual(etfCsv.unexpected_ordinary,[]);
+ assert.equal(compareTpexCompletedSession(etfCsv,[trade,zero],roster,date,after).after_close_research_eligible,true);
 }
 console.log("TPEx dual official representation signed change, volume, value, roster identity and after-close isolation: PASS");

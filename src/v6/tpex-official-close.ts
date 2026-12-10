@@ -1,6 +1,7 @@
 import {normalizeSnapshotDate,taipeiSnapshotDate} from "./market-snapshot-date.ts";
 import {parseCsv} from "./tpex-trade-status.ts";
 import type {StableSnapshotRow} from "./stable-market-tools.ts";
+import {isOrdinaryStock} from "./mis-price-identity.ts";
 
 export const TPEX_OFFICIAL_CLOSE_URL="https://www.tpex.org.tw/web/stock/aftertrading/otc_quotes_no1430/stk_wn1430_result.php?l=zh-tw&o=data&se=EW";
 const MAX_BYTES=4_000_000;
@@ -27,7 +28,7 @@ export function parseTpexOfficialClose(csv:string,date:string,requested:readonly
   const {i,fields}=headers[0],indices=aliases.map(a=>fields.findIndex(f=>a.includes(f)));
   const changeFields=fields.flatMap((f,j)=>["漲跌","漲跌價差"].includes(f)?[j]:[]);
   if(changeFields.length>1)throw Error("TPEX_CLOSE_CHANGE_HEADER");
-  const seen=new Set<string>(),rows:CloseEvidenceRow[]=[],invalid:string[]=[];
+  const seen=new Set<string>(),rows:CloseEvidenceRow[]=[],invalid:string[]=[],unexpectedOrdinary:string[]=[];
   const unpriced_evidence:Record<string,{close:string;open:string;high:string;low:string;shares:string;value:string;trades:string}>={};
   for(const r of table.slice(i+1)){
     if(r.every(x=>!clean(x)))continue;
@@ -36,7 +37,7 @@ export function parseTpexOfficialClose(csv:string,date:string,requested:readonly
     if(normalizeSnapshotDate(d)!==date)throw Error("TPEX_CLOSE_DATE");
     if(!/^[0-9A-Z]{4,12}$/.test(symbol)||!name||seen.has(symbol))throw Error("TPEX_CLOSE_IDENTITY:"+symbol);
     seen.add(symbol);
-    if(!roster.has(symbol))continue;
+    if(!roster.has(symbol)){if(isOrdinaryStock(symbol,name))unexpectedOrdinary.push(symbol);continue;}
     const [close,open,high,low,volume,value,trades]=[z,o,h,l,v,a,t].map(num);
     const rawChange=changeFields.length?clean(r[changeFields[0]]??"").replace(/[－−]/g,"-").replace(/＋/g,"+"):"";
     const magnitude=num(rawChange.replace(/^[+-]/,""));
@@ -55,7 +56,7 @@ export function parseTpexOfficialClose(csv:string,date:string,requested:readonly
   const verified_close=rows.filter(r=>r.status==="CLOSE_VERIFIED").length;
   const explicit_no_trade=rows.filter(r=>r.status==="NO_TRADE").map(r=>r.symbol);
   const classified_of_requested=rows.length/requested.length;
-  return {source:TPEX_OFFICIAL_CLOSE_URL,scope:"AFTER_CLOSE_ONLY" as const,date,header:fields,source_rows:seen.size,requested:requested.length,rows,verified_close,explicit_no_trade,missing:requested.filter(c=>!seen.has(c)),invalid,unpriced_evidence,classified_of_requested,after_close_candidate_eligible:classified_of_requested>=0.98,intraday_eligible:false as const,decision_eligible:false as const};
+  return {source:TPEX_OFFICIAL_CLOSE_URL,scope:"AFTER_CLOSE_ONLY" as const,date,header:fields,source_rows:seen.size,requested:requested.length,rows,verified_close,explicit_no_trade,missing:requested.filter(c=>!seen.has(c)),invalid,unexpected_ordinary:unexpectedOrdinary,unpriced_evidence,classified_of_requested,after_close_candidate_eligible:classified_of_requested>=0.98,intraday_eligible:false as const,decision_eligible:false as const};
 }
 export function decodeTpexOfficialClose(bytes:Uint8Array){
   if(bytes.byteLength>MAX_BYTES)throw Error("TPEX_CLOSE_BODY_LIMIT");
@@ -80,6 +81,9 @@ export function compareTpexCompletedSession(csv:ReturnType<typeof parseTpexOffic
   if(!isTpexCloseWindow(date,now)||csv.date!==date)throw Error("TPEX_DUAL_CLOSE_DATE_OR_WINDOW");
   const ids=new Map(roster.map(r=>[r.symbol,r.name]));
   if(!ids.size||ids.size!==roster.length||ids.size!==csv.requested||roster.some(r=>!r.name||!/^[1-9]\d{3}$/.test(r.symbol)))throw Error("TPEX_DUAL_CLOSE_ROSTER");
+  // A subset CSV diagnostic may omit other securities, but a full-roster dual-format
+  // qualification cannot silently discard ordinary-stock identities outside the roster.
+  if(csv.unexpected_ordinary.length)throw Error("TPEX_DUAL_CLOSE_CSV_UNEXPECTED:"+csv.unexpected_ordinary.join(","));
   const byCsv=new Map(csv.rows.map(r=>[r.symbol,r]));
   const byJson=new Map(jsonRows.map(r=>[r.symbol,r]));
   if(byCsv.size!==csv.rows.length||byJson.size!==jsonRows.length||csv.rows.some(r=>!ids.has(r.symbol)||r.date!==date)||jsonRows.some(r=>r.market!=="TPEx"||normalizeSnapshotDate(r.last_updated)!==date||!ids.has(r.symbol)))throw Error("TPEX_DUAL_CLOSE_IDENTITY");

@@ -244,7 +244,8 @@ const evidence=await dailyEvidence;
      try{
        const roster=[...observedOtcRoster.values()];
        const csv=await loadTpexOfficialClose(date,roster.map(r=>r.symbol));
-       const joint=compareTpexCompletedSession(csv,snapshot.rows,roster,date);
+       // Pass all ordinary-stock JSON rows, not the already filtered intersection.
+       const joint=compareTpexCompletedSession(csv,all.map(r=>r.row),roster,date);
        console.log("CANDIDATE_TPEX_DUAL_CLOSE",JSON.stringify({...joint,roster_source:rosterSource,production_eligible:false}));
      }catch(e){console.log("CANDIDATE_TPEX_DUAL_CLOSE_UNOBSERVABLE",String(e));}
    }else console.log("CANDIDATE_TPEX_DUAL_CLOSE_BLOCKED","INDEPENDENT_ROSTER_UNAVAILABLE");
