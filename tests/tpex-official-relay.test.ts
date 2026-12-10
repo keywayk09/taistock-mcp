@@ -346,3 +346,5 @@ console.log("TPEx watchdog partial exact-date publication and monotonic retentio
   assert.match(read("scripts/capture-tpex-company-master-relay.py"),/day = dt\.date\.fromisoformat\(sys\.argv\[2\]\)/);
   console.log("TPEx delayed relay completed-weekday resolver 11/11; independent master date and chip report date: PASS");
 }
+
+import "./official-isin-mis.test.ts";
