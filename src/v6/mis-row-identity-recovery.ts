@@ -12,7 +12,7 @@ export const MIS_MISSING_START_DEADLINE_MS=12_000;
 
 function text(v:unknown){return String(v??"").trim();}
 function absent(v:unknown){return v==null||["","-","--"].includes(text(v));}
-function emptyPlaceholder(row:Raw){
+export function isMisEmptyPlaceholder(row:Raw){
   return ["c","ch","ex","d","t","n","nf","z","pz","y","o","h","l","v","tv","a","b"].every(k=>absent(row[k]));
 }
 
@@ -26,7 +26,7 @@ export function inspectMisBatchIdentity<T extends Raw>(raw:T[],symbols:string[],
   const issues:string[]=[];let placeholders=0;
   for(const row of raw){
     const symbol=text(row.c);
-    if(emptyPlaceholder(row)){placeholders++;continue;}
+    if(isMisEmptyPlaceholder(row)){placeholders++;continue;}
     if(!requested.has(symbol)){issues.push("MIS_UNREQUESTED:"+symbol);continue;}
     const list=grouped.get(symbol)??[];list.push(row);grouped.set(symbol,list);
   }

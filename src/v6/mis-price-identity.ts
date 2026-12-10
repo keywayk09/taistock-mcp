@@ -32,8 +32,8 @@ export function resolveMisPriceIdentity(raw:Raw) {
   return {open,high,low,close,previous_close,change,change_percent,trade_volume,trade_value,trade_value_basis,price_status};
 }
 type QualityRow={close:number|null;change_percent:number|null;trade_volume:number|null;trade_value:number|null;price_status?:MisPriceStatus};
-export function inspectMarketPriceQuality(rows:readonly QualityRow[],minimum=0.98){
-  const total=rows.length;
+export function inspectMarketPriceQuality(rows:readonly QualityRow[],minimum=0.98,expectedRosterCount=rows.length){
+  const total=Math.max(rows.length,expectedRosterCount);
   const knownVolume=rows.filter(r=>r.trade_volume!==null&&Number.isFinite(r.trade_volume)&&r.trade_volume>=0).length;
   const noTrade=rows.filter(r=>r.price_status==="NO_TRADE"&&r.trade_volume===0).length;
   const verified=rows.filter(r=>r.close!==null&&r.close>0&&r.change_percent!==null&&r.trade_value!==null&&
@@ -69,13 +69,13 @@ function toLegacyRow(row: StableSnapshotRow) {
     symbol: row.symbol,
     name: row.name,
     type: "COMMONSTOCK",
-    open: row.market==="TPEx"?row.open:row.open??0,
-    high: row.market==="TPEx"?row.high:row.high??0,
-    low: row.market==="TPEx"?row.low:row.low??0,
+    open: (row.market==="TPEx"||row.price_status!==undefined)?row.open:row.open??0,
+    high: (row.market==="TPEx"||row.price_status!==undefined)?row.high:row.high??0,
+    low: (row.market==="TPEx"||row.price_status!==undefined)?row.low:row.low??0,
     close: row.close,
-    change: row.market==="TPEx"?row.change:row.change??0,
-    change_percent: row.market==="TPEx"?row.change_percent:row.change_percent??0,
-    trade_volume: row.market==="TPEx"?row.trade_volume:row.trade_volume??0,
+    change: (row.market==="TPEx"||row.price_status!==undefined)?row.change:row.change??0,
+    change_percent: (row.market==="TPEx"||row.price_status!==undefined)?row.change_percent:row.change_percent??0,
+    trade_volume: (row.market==="TPEx"||row.price_status!==undefined)?row.trade_volume:row.trade_volume??0,
     ...(row.price_status?{price_status:row.price_status,price_identity_eligible:row.price_status==="TRADE_VERIFIED"&&row.change_percent!==null}:{}),
     trade_value: row.trade_value,
     last_updated: row.last_updated,

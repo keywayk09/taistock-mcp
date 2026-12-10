@@ -104,7 +104,7 @@ console.log("TPEx bounded retry and source error retention: PASS");
 
 
 import { resolveScopedMarketRankings } from "../src/v6/scoped-market-ranking.ts";
-assert.match(stable, /resolveScopedMarketRankings\(markets, MIN_COVERAGE, async market=>\{\s*const snapshot=await loader\(market\);\s*qualityByMarket.set\(market,inspectMarketPriceQuality\(snapshot.rows\)\);\s*return snapshot;/);
+assert.match(stable, /resolveScopedMarketRankings\(markets, MIN_COVERAGE, async market=>\{\s*const snapshot=await loader\(market\);\s*qualityByMarket.set\(market,inspectMarketPriceQuality\(snapshot.rows,0\.98,snapshot.expected_roster_count\)\);\s*return snapshot;/);
 assert.match(stable, /await loadScopedMarketRankings\(markets, ranking, top_n\)/);
 {
   const calls: string[] = [];
@@ -662,3 +662,11 @@ import {parseTpexOfficialClose,loadTpexOfficialClose,isTpexCloseWindow,TPEX_OFFI
  await assert.rejects(loadTpexOfficialClose(date,roster,async()=>new Response("",{status:302}),after),/HTTP_302/);
 }
 console.log("TPEx official after-close exact roster, four-dash zero-trade classification and live decision isolation: PASS");
+
+assert.match(stable,/loadOfficialIsinSnapshot\("otc",taipeiSnapshotDate\(\)\)/);
+assert.match(stable,/loadOfficialIsinSnapshot\("tse",date\)/);
+assert.match(stable,/await otcPromise/);
+assert.match(entry,/full_market_scan_authorized_extension: "EXACT_DATE_TWSE_ISIN_MIS_BACKUP/);
+
+assert.match(stable,/expected_roster_count: universe.length/);
+console.log("Combined legacy and ISIN roster denominator: PASS");
