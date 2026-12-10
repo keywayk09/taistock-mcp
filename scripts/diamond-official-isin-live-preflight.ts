@@ -6,7 +6,7 @@ import {tmpdir} from "node:os";
 import {join,resolve} from "node:path";
 import {captureIsinRoster} from "./capture-official-isin-relay.ts";
 import {loadTpexOfficialClose} from "../src/v6/tpex-official-close.ts";
-import {parseTpexDailyEvidence,probeTpexDaily,qualifyTpexCompletedSession,type DailyEvidenceRow} from "../src/v6/tpex-official-daily-snapshot.ts";
+import {parseTpexDailyEvidence,probeTpexDaily,qualifyTpexCompletedSession,optionalCompletedSessionRanking,createCompletedSessionLoader,type DailyEvidenceRow} from "../src/v6/tpex-official-daily-snapshot.ts";
 import {loadOfficialIsinSnapshot,loadIsinMisRows,loadIsinRelay,parseIsinRelayEnvelope,ISIN_MINIMUM,type IsinMarket} from "../src/v6/official-isin-mis.ts";
 import {loadTpexCompanyMasterRelay,parseTpexMasterRelay,type TpexCompanyMeta} from "../src/v6/tpex-company-master-recovery.ts";
 import {inspectMarketPriceQuality,isOrdinaryStock,rankingRows,inspectMisPriceEvidence,compareMisPriceEvidenceToCompletedSession} from "../src/v6/mis-price-identity.ts";
@@ -243,7 +243,24 @@ const evidence=await dailyEvidence;
        const roster=[...observedOtcRoster.values()];
        const csv=await loadTpexOfficialClose(date,roster.map(r=>r.symbol));
        // Pass all ordinary-stock JSON rows, not the already filtered intersection.
-       const {rows:qualifiedRows,...joint}=qualifyTpexCompletedSession(csv,rows,roster,date);
+       const qualified=qualifyTpexCompletedSession(csv,rows,roster,date);
+       const {rows:qualifiedRows,...joint}=qualified;
+       // Exercise the exact display adapter used by get_market_rankings with
+       // the already fetched real official data, without another census.
+       // Scope is adapter integration, not deployed Worker transport.
+       let loads=0;
+       const displayLoader=createCompletedSessionLoader(async()=>{loads++;return qualified;});
+       if(qualified.after_close_research_eligible){
+         const metrics=["gainers","losers","volume","value"] as const;
+         const display=await Promise.all(metrics.map(metric=>optionalCompletedSessionRanking(date,metric,10,false,displayLoader)));
+         const qualifiedIds=new Set(qualifiedRows.map(r=>r.symbol));
+         const safe=display.every(r=>r?.status==="COMPLETED_SESSION_DISPLAY_ONLY"&&r.decision_eligible===false&&r.intraday_eligible===false&&r.production_eligible===false&&Array.isArray(r.data)&&r.data.length>0&&r.data.every(x=>qualifiedIds.has(x.symbol)));
+         const primaryReady=await optionalCompletedSessionRanking(date,"gainers",10,true,displayLoader);
+         const intraday=await optionalCompletedSessionRanking(date,"gainers",10,false,displayLoader,()=>Date.parse(date+"T02:00:00Z"));
+         const ready=safe&&loads===1&&primaryReady===null&&intraday===null;
+         console.log("CANDIDATE_COMPLETED_SESSION_DISPLAY_INTEGRATION",JSON.stringify({date,ready,metrics:metrics.map((metric,i)=>({metric,status:display[i]?.status,count:display[i]?.data?.length??0,decision_eligible:display[i]?.decision_eligible})),qualified_rows:qualifiedRows.length,adapter_loads:loads,primary_ready_no_fallback:primaryReady===null,intraday_no_fallback:intraday===null,additional_quote_requests:0,production_eligible:false}));
+         if(!ready)failures.push("otc:COMPLETED_SESSION_DISPLAY_INTEGRATION_FAILED");
+       }else console.log("CANDIDATE_COMPLETED_SESSION_DISPLAY_INTEGRATION_BLOCKED","DUAL_SOURCE_NOT_ELIGIBLE");
        console.log("CANDIDATE_TPEX_DUAL_CLOSE_QUALIFIED_ROWS",JSON.stringify({date,count:qualifiedRows.length,production_eligible:false,decision_eligible:false}));
        if(quoteEvidence.has("otc")&&qualifiedRows.length)console.log("MIS_PRICE_COMPLETED_SESSION_COMPARISON",JSON.stringify({date,...compareMisPriceEvidenceToCompletedSession(quoteEvidence.get("otc")!,qualifiedRows),additional_quote_requests:0}));
        console.log("CANDIDATE_TPEX_DUAL_CLOSE",JSON.stringify({...joint,roster_source:rosterSource,production_eligible:false}));
