@@ -6,6 +6,7 @@ on:
       - '.github/workflows/diamond-tpex-master-live-preflight.yml'
       - 'scripts/capture-tpex-company-master-relay.py'
       - 'scripts/diamond-official-isin-live-preflight.ts'
+      - 'scripts/capture-official-isin-relay.ts'
       - 'src/v6/tpex-company-master-recovery.ts'
       - 'src/v6/official-isin-mis.ts'
       - 'src/v6/mis-price-identity.ts'

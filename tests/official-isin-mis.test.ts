@@ -65,3 +65,28 @@ assert.equal(relayCalls,1);assert.equal(originCalls,1);
 clock+=5*60_000;await cached("otc",date);assert.equal(originCalls,2);
 clock+=86400000;await assert.rejects(cached("otc",date),/REQUEST_DATE/);
 console.log("Compact exact-date ISIN relay integrity and same-date cache: PASS");
+
+import {captureIsinRoster} from "../scripts/capture-official-isin-relay.ts";
+import {mkdtemp,readFile,rm} from "node:fs/promises";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+const staging=await mkdtemp(join(tmpdir(),"isin-writer-fixture-"));
+try{
+  let originCount=0;
+  const first=await captureIsinRoster(staging,"otc",date,async(m,d,f,timeout)=>{
+    assert.equal(timeout,45_000);originCount++;return large;
+  },()=>fixtureNow);
+  assert.equal(first.source,"VERIFIED_RELAY");
+  assert.equal(first.rows.length,881);
+  const path=join(staging,date,"isin-otc-v1.json");
+  const bytes=await readFile(path,"utf8");
+  assert.equal((await parseIsinRelayEnvelope(JSON.parse(bytes),"otc",date,undefined,fixtureNow)).rows.length,881);
+  await captureIsinRoster(staging,"otc",date,async()=>{throw Error("valid envelope must not refetch")},()=>fixtureNow);
+  assert.equal(await readFile(path,"utf8"),bytes);
+  assert.equal(originCount,1);
+  await assert.rejects(captureIsinRoster(staging,"tse",date,async()=>{throw Error("ORIGIN_DOWN")},()=>fixtureNow),/ORIGIN_DOWN/);
+  await assert.rejects(readFile(join(staging,date,"isin-tse-v1.json"),"utf8"),/ENOENT/);
+  await assert.rejects(captureIsinRoster(staging,"otc",date,async()=>large,()=>fixtureNow+86400000),/REQUEST_DATE/);
+  assert.equal(await readFile(path,"utf8"),bytes);
+}finally{await rm(staging,{recursive:true,force:true});}
+console.log("Actual compact writer temporary capture, byte readback, retention and no invalid publish: PASS");

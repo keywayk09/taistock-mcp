@@ -1,4 +1,8 @@
-import {loadOfficialIsinSnapshot,ISIN_MINIMUM} from "../src/v6/official-isin-mis.ts";
+import {mkdtemp,rm} from "node:fs/promises";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import {captureIsinRoster} from "./capture-official-isin-relay.ts";
+import {loadOfficialIsinSnapshot,loadIsinRelay,ISIN_MINIMUM,type IsinMarket} from "../src/v6/official-isin-mis.ts";
 import {inspectMarketPriceQuality} from "../src/v6/mis-price-identity.ts";
 import {inspectMarketSnapshotDate,taipeiSnapshotDate} from "../src/v6/market-snapshot-date.ts";
 
@@ -6,8 +10,21 @@ import {inspectMarketSnapshotDate,taipeiSnapshotDate} from "../src/v6/market-sna
 // master relabeled as current. No secret, writer, schedule or deployment.
 const date=taipeiSnapshotDate();
 const failures:string[]=[];
+const stage=await mkdtemp(join(tmpdir(),"diamond-isin-read-only-"));
+async function preflightRoster(market:IsinMarket,date:string){
+  try{
+    const roster=await loadIsinRelay(market,date);
+    console.log("PREFLIGHT_ROSTER",market,"PUBLISHED_RELAY",roster.rows.length);
+    return roster;
+  }catch(e){
+    console.log("PREFLIGHT_RELAY_UNAVAILABLE",market,e instanceof Error?e.message:String(e));
+    const roster=await captureIsinRoster(stage,market,date);
+    console.log("PREFLIGHT_ROSTER",market,"LOCAL_WRITER_READBACK_NOT_PUBLISHED",roster.rows.length);
+    return roster;
+  }
+}
 const candidates=await Promise.allSettled((["tse","otc"] as const).map(async market=>{
-  const snapshot=await loadOfficialIsinSnapshot(market,date);
+  const snapshot=await loadOfficialIsinSnapshot(market,date,preflightRoster);
   const expected=snapshot.expected_roster_count??0;
   const dateQuality=inspectMarketSnapshotDate(snapshot.rows,date);
   const priceQuality=inspectMarketPriceQuality(snapshot.rows,0.98,expected);
@@ -32,5 +49,6 @@ for(const path of ["/health","/health/full-market"]){
     console.log("DEPLOYED_BASELINE",JSON.stringify({path,http_status:r.status,status:p.status,usable:p.usable,listed:p.listed,otc:p.otc,date_quality:p.date_quality,price_quality:p.price_quality,decision_eligible:p.decision_eligible}));
   }catch(e){console.log("DEPLOYED_BASELINE_ERROR",path,e instanceof Error?e.message:String(e));}
 }
+await rm(stage,{recursive:true,force:true});
 console.log("CANDIDATE_RECOVERY_GATE",JSON.stringify(failures));
 if(failures.length)process.exitCode=1;
