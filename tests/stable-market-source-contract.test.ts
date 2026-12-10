@@ -102,7 +102,7 @@ console.log("TPEx bounded retry and source error retention: PASS");
 
 
 import { resolveScopedMarketRankings } from "../src/v6/scoped-market-ranking.ts";
-assert.match(stable, /resolveScopedMarketRankings\(markets, MIN_COVERAGE, async market=>\{\s*const snapshot=await loader\(market\);\s*qualityByMarket.set\(market,inspectMarketPriceQuality\(snapshot.rows\)\);\s*return snapshot;/);
+assert.match(stable, /resolveScopedMarketRankings\(markets, MIN_COVERAGE, async market=>\{\s*const snapshot=await loader\(market\);\s*qualityByMarket.set\(market,inspectMarketPriceQuality\(snapshot.rows,0\.98,snapshot.expected_roster_count\)\);\s*return snapshot;/);
 assert.match(stable, /await loadScopedMarketRankings\(markets, ranking, top_n\)/);
 {
   const calls: string[] = [];
@@ -488,3 +488,8 @@ assert.match(misPriceSource,/const candidate=positive\(raw.z\)/);
 assert.match(stable,/normalizeMisOtcRow\(item,\s*fallback\)/);
 assert.match(stable,/RANKING_METRIC_COVERAGE_INCOMPLETE/);
 console.log("MIS observed missing trade prices, retained volume and independent coverage gates: PASS");
+
+assert.match(stable,/loadOfficialIsinSnapshot\("otc",taipeiSnapshotDate\(\)\)/);
+assert.match(stable,/loadOfficialIsinSnapshot\("tse",date\)/);
+assert.match(stable,/await otcPromise/);
+assert.match(entry,/full_market_scan_authorized_extension: "EXACT_DATE_TWSE_ISIN_MIS_BACKUP/);

@@ -5,7 +5,13 @@ on:
     paths:
       - '.github/workflows/diamond-tpex-master-live-preflight.yml'
       - 'scripts/capture-tpex-company-master-relay.py'
+      - 'scripts/diamond-official-isin-live-preflight.ts'
+      - 'scripts/capture-official-isin-relay.ts'
       - 'src/v6/tpex-company-master-recovery.ts'
+      - 'src/v6/official-isin-mis.ts'
+      - 'src/v6/mis-price-identity.ts'
+      - 'src/v6/mis-batch-recovery.ts'
+      - 'src/v6/stable-market-tools.ts'
 
 permissions:
   contents: read
@@ -16,73 +22,13 @@ jobs:
     timeout-minutes: 3
     steps:
       - uses: actions/checkout@v4
-      - name: Verify existing fixture and inspect live official sources
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify original writer and candidate branch fixtures
         run: |
           set -euo pipefail
           python3 scripts/capture-tpex-company-master-relay.py --self-test
-          python3 - <<'PY'
-          import collections, csv, datetime as dt, importlib.util, io, json, pathlib, re, urllib.request
-          from zoneinfo import ZoneInfo
-          spec = importlib.util.spec_from_file_location('master', 'scripts/capture-tpex-company-master-relay.py')
-          master = importlib.util.module_from_spec(spec)
-          spec.loader.exec_module(master)
-          day = dt.datetime.now(ZoneInfo('Asia/Taipei')).date()
-          expected = f'{day.year-1911}{day.month:02d}{day.day:02d}'
-          raw = {}
-          for label, url in [('JSON',master.JSON_URL),('CSV',master.CSV_URL)]:
-              try:
-                  body = master.read(url)
-                  rows = json.loads(body) if label == 'JSON' else list(csv.DictReader(io.StringIO(body)))
-                  if not isinstance(rows,list) or not rows: raise ValueError('EMPTY_OR_SCHEMA')
-                  date_key = 'Date' if label == 'JSON' else '出表日期'
-                  id_key = 'SecuritiesCompanyCode' if label == 'JSON' else '公司代號'
-                  name_key = 'CompanyAbbreviation' if label == 'JSON' else '公司簡稱'
-                  dates = collections.Counter(str(r.get(date_key,'')).strip() for r in rows)
-                  ids = [str(r.get(id_key,'')).strip() for r in rows if master.ordinary(str(r.get(id_key,'')).strip(),str(r.get(name_key,'')).strip())]
-                  print('MASTER_PROBE',label,json.dumps({'rows':len(rows),'ordinary_count':len(ids),'unique':len(set(ids)),'dates':dict(dates),'expected':expected,'date_field_present':date_key in rows[0]},ensure_ascii=False,sort_keys=True))
-                  raw[label] = rows
-              except Exception as e:
-                  print('MASTER_PROBE_ERROR', label, type(e).__name__, str(e)[:200])
-          if len(raw)==2:
-              try:
-                  e = master.make_envelope(raw['JSON'],raw['CSV'],day)
-                  print('EXISTING_ENVELOPE_PASS',e['source_date'],e['row_count'],e['sha256'])
-              except Exception as e:
-                  print('EXISTING_ENVELOPE_REJECTED',type(e).__name__,str(e)[:200])
-          else:
-              print('EXISTING_ENVELOPE_UNOBSERVABLE')
-          # Independent readback of the existing writer's published evidence.
-          failures = []
-          try:
-              import hashlib
-              url = 'https://raw.githubusercontent.com/keywayk09/taistock-mcp/market-data-relay/data/market-data/tpex-relay/'+day.isoformat()+'/company-master-v1.json'
-              published = json.loads(master.read(url))
-              computed = hashlib.sha256(published['payload'].encode()).hexdigest()
-              valid = master.valid(published,day)
-              print('PUBLISHED_MASTER',json.dumps({'date':published.get('source_date'),'rows':published.get('row_count'),'sha256':computed,'declared_sha256':published.get('sha256'),'valid':valid},sort_keys=True))
-              if not valid: failures.append('PUBLISHED_MASTER_INVALID')
-          except Exception as e:
-              print('PUBLISHED_MASTER_ERROR',type(e).__name__,str(e)[:200])
-              failures.append('PUBLISHED_MASTER_UNOBSERVABLE')
-          for endpoint in ('/health','/health/full-market'):
-              try:
-                  import urllib.error
-                  req = urllib.request.Request('https://taistock-mcp.keywayk09.workers.dev'+endpoint,headers={'User-Agent':'taistock-mcp-read-only-preflight/1.0','Accept':'application/json'})
-                  try:
-                      response = urllib.request.urlopen(req,timeout=45)
-                  except urllib.error.HTTPError as error:
-                      response = error
-                  with response:
-                      code = response.code
-                      body = json.load(response)
-                  print('LIVE_HEALTH',endpoint,code,json.dumps({'status':body.get('status'),'usable':body.get('usable'),'listed':body.get('listed'),'otc':body.get('otc'),'date_quality':body.get('date_quality')},ensure_ascii=False))
-                  valid = code == 200 and body.get('status') == 'ok'
-                  if endpoint == '/health/full-market':
-                      valid = valid and body.get('usable') is True and body.get('source_contract') == 'tw-full-market-source-contract/v1.0.0' and (body.get('listed') or {}).get('rows',0)>=400 and (body.get('otc') or {}).get('rows',0)>=250 and not (body.get('listed') or {}).get('errors') and not (body.get('otc') or {}).get('errors')
-                  if not valid: failures.append('LIVE_HEALTH_FAILED '+endpoint)
-              except Exception as e:
-                  print('LIVE_HEALTH_ERROR',endpoint,type(e).__name__,str(e)[:200])
-                  failures.append('LIVE_HEALTH_UNOBSERVABLE '+endpoint)
-          print('RECOVERY_GATE',json.dumps(failures))
-          if failures: raise SystemExit(1)
-          PY
+          node --experimental-strip-types tests/official-isin-mis.test.ts
+      - name: Verify both actual candidate market paths and record deployed baseline
+        run: node --experimental-strip-types scripts/diamond-official-isin-live-preflight.ts
