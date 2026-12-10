@@ -14,7 +14,9 @@ assert.match(stable, /mopsfin\.twse\.com\.tw\/opendata\/t187ap03_O\.csv/);
 assert.match(stable, /mis\.twse\.com\.tw\/stock\/api\/getStockInfo\.jsp/);
 assert.match(stable, /MOPSFIN_COMPANY_MASTER_MIS_OTC/);
 assert.match(stable, /const MIS_MAX_CONCURRENCY = 5/);
-assert.match(stable, /loadMisBatchesWithRecovery<Obj>\(batches,MIS_MAX_CONCURRENCY,fetchMisOtcBatch\)/);
+assert.match(stable, /loadMisRowsWithIdentityRecovery<Obj,StableSnapshotRow>\(batches,MIS_MAX_CONCURRENCY,fetchMisOtcBatch/);
+const misRowRecoverySource=readFileSync("src/v6/mis-row-identity-recovery.ts","utf8");
+assert.match(misRowRecoverySource,/loadMisBatchesWithRecovery<T>\(batches,concurrency,checked\)/);
 assert.match(stable, /const MIN_TPEX_COMPLETENESS_RATIO = 0\.98/);
 assert.match(stable, /completenessRatio < MIN_TPEX_COMPLETENESS_RATIO/);
 assert.match(stable, /twse\.errors\.length === 0/);
@@ -341,7 +343,7 @@ console.log("MIS targeted failed-batch recovery, concurrency bound and broad out
   });
   assert.equal(broadCalls,9);assert.equal(broad.recovered.length,0);
 }
-assert.match(stable,/const raw: Obj\[\] = \[\.\.\.partialRows\]/);
+assert.match(misRowRecoverySource,/const raw:T\[\]=\[\.\.\.partialRows\]/);
 console.log("MIS five-failure split recovery, partial preservation and bounded outage: PASS");
 
 
@@ -530,3 +532,45 @@ import {createTpexMasterSessionLoader,MASTER_FRESH_MS,MASTER_MAX_AGE_MS,MASTER_R
 assert.match(stable,/const master=await loadSharedTpexMaster\(\)/);
 assert.match(stable,/const snapshot=await loadTpexMopsMis\(master.rows\)/);
 console.log("TPEx same-session company metadata cache, bounded recovery, cold start and identity boundaries: PASS");
+
+import {inspectMisBatchIdentity,loadMisRowsWithIdentityRecovery,MIS_MISSING_TIMEOUT_MS} from "../src/v6/mis-row-identity-recovery.ts";
+{
+  const date="2026-12-10";
+  const codes="3624 3664 3693 4109 4127 4157 4174 4304 4420 4513 4541 4563 4711 4743 4804 4924 4971 5013 5211 5251 5299 5324 5356 5426 5460".split(" ");
+  const blank={c:"",z:"-"};
+  const quote=(c:string,d="20261210",ex="otc")=>({c,d,ex,ch:c+".tw",z:"-",v:"100"});
+  const fixture=[...codes.filter(c=>c!=="4804").map(c=>quote(c)),blank];
+  const inspect=inspectMisBatchIdentity(fixture,codes,"otc",date);
+  assert.equal(inspect.rows.length,24);assert.equal(inspect.placeholders,1);assert.deepEqual(inspect.issues,[]);
+  const normalize=(r:Record<string,unknown>)=>normalizeMisOtcRow(r,{symbol:String(r.c),name:"Fixture",sector:"24"});
+  const calls:string[][]=[];
+  const repaired=await loadMisRowsWithIdentityRecovery([codes],2,async(c,timeout)=>{
+    calls.push(c);
+    if(c.length===25)return fixture;
+    assert.equal(timeout,MIS_MISSING_TIMEOUT_MS);assert.deepEqual(c,["4804"]);return [quote("4804")];
+  },normalize,"otc",date,()=>0);
+  assert.equal(repaired.rows.length,25);assert.deepEqual(repaired.remaining,[]);assert.equal(repaired.calls,2);
+  assert.equal(repaired.raw_count,26);assert.equal(repaired.errors.length,0);
+  assert.deepEqual(calls,[codes,["4804"]]);assert.equal(repaired.rows[0].close,null);
+  const notRecovered=await loadMisRowsWithIdentityRecovery([codes],2,async c=>c.length===25?fixture:[blank],normalize,"otc",date,()=>0);
+  assert.equal(notRecovered.rows.length,24);assert.deepEqual(notRecovered.remaining,["4804"]);assert.equal(notRecovered.calls,2);
+  const invalid=await loadMisRowsWithIdentityRecovery([codes],2,async()=>[...fixture,quote("9999")],normalize,"otc",date,()=>0);
+  assert.equal(invalid.calls,1);assert.equal(invalid.rows.length,24);assert.match(invalid.errors.join(","),/MIS_UNREQUESTED:9999/);
+  const duplicate=inspectMisBatchIdentity([...fixture,quote("3624")],codes,"otc",date);
+  assert.equal(duplicate.rows.length,23);assert.match(duplicate.issues.join(","),/MIS_DUPLICATE:3624/);
+  assert.match(inspectMisBatchIdentity([quote("3624","20261211")],codes,"otc",date).issues.join(","),/MIS_IDENTITY_OR_DATE/);
+  assert.match(inspectMisBatchIdentity([quote("3624","20261210","tse")],codes,"otc",date).issues.join(","),/MIS_IDENTITY_OR_DATE/);
+  assert.match(inspectMisBatchIdentity([{c:"",v:"100"}],codes,"otc",date).issues.join(","),/MIS_UNREQUESTED/);
+  const old=await loadMisRowsWithIdentityRecovery([codes],2,async()=>fixture.map(r=>r.c?{...r,d:"20261209"}:r),normalize,"otc",date,()=>0);
+  assert.equal(old.calls,1);assert.equal(old.rows.length,24);
+  let clock=0;const late=await loadMisRowsWithIdentityRecovery([codes],2,async()=>{clock=13_000;return fixture},normalize,"otc",date,()=>clock);
+  assert.equal(late.calls,1);
+  const broad=Array.from({length:9},(_,i)=>Array.from({length:100},(_,j)=>String(1000+i*100+j)));
+  const unavailable=await loadMisRowsWithIdentityRecovery(broad,5,async c=>{if(c[0]!=="1700")throw new DOMException("timeout","TimeoutError");return c.map(s=>quote(s))},normalize,"otc",date,()=>0);
+  assert.equal(unavailable.calls,9);assert.equal(unavailable.rows.length,100);assert.equal(unavailable.errors.length,8);
+  const tooMany=await loadMisRowsWithIdentityRecovery([broad[0]],5,async c=>c.slice(0,49).map(s=>quote(s)),normalize,"otc",date,()=>0);
+  assert.equal(tooMany.calls,1);assert.equal(tooMany.remaining.length,51);
+  const large=await loadMisRowsWithIdentityRecovery(broad,5,async c=>c.length===100?c.slice(0,c[0]==="1000"?50:100).map(s=>quote(s)):c.map(s=>quote(s)),normalize,"otc",date,()=>0);
+  assert.equal(large.calls,11);assert.equal(large.rows.length,900);
+}
+console.log("MIS exact missing-symbol repair, observed blank row, identity quarantine and bounded outage: PASS");

@@ -15,7 +15,7 @@ import { resolveScopedMarketRankings } from "./scoped-market-ranking";
 import { aggregateMarket, regimeFromAggregate } from "./market-breadth";
 import { inspectMarketSnapshotDate, taipeiSnapshotDate } from "./market-snapshot-date";
 import { loadTwseDatedMarket, selectTwseDatedSnapshot } from "./twse-dated-market-fallback";
-import { loadMisBatchesWithRecovery } from "./mis-batch-recovery";
+import { loadMisRowsWithIdentityRecovery } from "./mis-row-identity-recovery";
 import { isOrdinaryStock, normalizeMisOtcRow, rankingRows, inspectMarketPriceQuality, type MisPriceStatus } from "./mis-price-identity";
 
 /**
@@ -312,10 +312,11 @@ async function fetchMisOtcBatch(symbols: string[], timeoutMs: number): Promise<O
   let body: any;
   try { body = JSON.parse(text); }
   catch { throw new Error("TWSE MIS OTC returned invalid JSON"); }
-  if (String(body?.rtcode ?? "0000") !== "0000") {
+  if (String(body?.rtcode ?? "") !== "0000") {
     throw new Error(`TWSE MIS OTC rtcode=${String(body?.rtcode)} ${String(body?.rtmessage ?? "")}`);
   }
-  return Array.isArray(body?.msgArray) ? (body.msgArray as unknown[]).map(rec) : [];
+  if (!Array.isArray(body?.msgArray) || body.msgArray.some((row: unknown)=>!row||typeof row!=="object"||Array.isArray(row))) throw new Error("TWSE MIS OTC response schema");
+  return (body.msgArray as unknown[]).map(rec);
 }
 
 
@@ -324,22 +325,11 @@ async function loadTpexMopsMis(universe: CompanyMeta[]): Promise<MarketSnapshot>
     if (universe.length < MIN_COVERAGE.TPEx) throw new Error(`MOPSFIN TPEx ordinary-stock universe only ${universe.length}`);
     const meta = new Map(universe.map((item) => [item.symbol, item]));
     const batches = chunked(universe.map((item) => item.symbol), MIS_BATCH_SIZE);
-    const {results,recovered,partialRows}=await loadMisBatchesWithRecovery<Obj>(batches,MIS_MAX_CONCURRENCY,fetchMisOtcBatch);
-    const raw: Obj[] = [...partialRows];
-    const errors: string[] = [];
-    results.forEach((result, index) => {
-      if (result.status === "fulfilled") raw.push(...result.value);
-      else errors.push(`MIS batch ${index + 1}/${batches.length}: ${errorText(result.reason)}`);
-    });
-    const deduped = new Map<string, StableSnapshotRow>();
-    for (const item of raw) {
-      const symbol = String(item.c ?? "").trim();
-      const fallback = meta.get(symbol);
-      if (!fallback) continue;
-      const row = normalizeMisOtcRow(item, fallback);
-      if (row) deduped.set(row.symbol, row);
-    }
-    const rows = [...deduped.values()];
+    const result=await loadMisRowsWithIdentityRecovery<Obj,StableSnapshotRow>(batches,MIS_MAX_CONCURRENCY,fetchMisOtcBatch,item=>{
+      const fallback=meta.get(String(item.c??"").trim());
+      return fallback?normalizeMisOtcRow(item,fallback):null;
+    },"otc",taipeiSnapshotDate());
+    const {rows,errors}=result;
     const completenessRatio = universe.length ? rows.length / universe.length : 0;
     if (rows.length < MIN_COVERAGE.TPEx) errors.push(`MOPSFIN+MIS normalized TPEx coverage only ${rows.length}/${universe.length}`);
     if (completenessRatio < MIN_TPEX_COMPLETENESS_RATIO) {
@@ -349,10 +339,10 @@ async function loadTpexMopsMis(universe: CompanyMeta[]): Promise<MarketSnapshot>
       market: "TPEx",
       provider: rows.length ? "MOPSFIN_COMPANY_MASTER_MIS_OTC" : "UNAVAILABLE",
       rows,
-      raw_count: raw.length,
+      raw_count: result.raw_count,
       normalized_count: rows.length,
       errors,
-      fallback_errors: recovered,
+      fallback_errors: result.fallback_errors,
     };
   } catch (error) {
     return { market: "TPEx", provider: "UNAVAILABLE", rows: [], raw_count: 0, normalized_count: 0, errors: [errorText(error)] };
