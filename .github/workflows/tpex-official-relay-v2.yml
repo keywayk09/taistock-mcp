@@ -457,7 +457,12 @@ jobs:
         id: roster
         continue-on-error: true
         shell: bash
+        env:
+          ROSTER_STAGED_RECEIPT: /tmp/diamond-roster-staged-receipt.json
         run: |
+          set -euo pipefail
+          # Preserve the read-only checker before the publication step switches branches.
+          cp scripts/verify-published-roster-worker.ts /tmp/diamond-roster-worker-receipt.ts
           node --experimental-strip-types scripts/capture-official-isin-relay.ts /tmp/tpex-relay-build/data/market-data/tpex-relay --verify-only
 
       - name: Publish relay cache branch
@@ -493,6 +498,8 @@ jobs:
           fi
           git diff --exit-code "$observed" -- data/market-data/tpex-relay
           echo "RELAY_GIT_READBACK_VERIFIED base=$remote commit=$observed"
+          echo "relay_sha=$observed" >> "$GITHUB_OUTPUT"
+          echo "published_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
 
       - name: Enforce report-critical TPEx datasets after publishing
         if: steps.mode.outputs.roster_only != 'true'
@@ -535,3 +542,15 @@ jobs:
             echo 'ROSTER_PUBLICATION_PARTIAL_OR_UNAVAILABLE; retain verified individual files; next existing schedule can recover'
             if [ "$ROSTER_ONLY" = true ]; then exit 1; fi
           fi
+
+      - name: Record automatic Worker roster readback after Git publication
+        if: always() && steps.publish.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 1
+        shell: bash
+        env:
+          ROSTER_RELAY_SHA: ${{ steps.publish.outputs.relay_sha }}
+          ROSTER_PUBLISHED_AT: ${{ steps.publish.outputs.published_at }}
+        run: |
+          set -euo pipefail
+          node --experimental-strip-types /tmp/diamond-roster-worker-receipt.ts /tmp/diamond-roster-staged-receipt.json

@@ -80,3 +80,24 @@ import {createPublishedRosterHealthReader} from "../src/v6/published-roster-heal
  assert.equal((await rollover()).ready,false);
  console.log("Published roster Worker consumer partial, shared read, recovery, cold isolate, source and rollover gates: PASS");
 }
+
+import {assessRosterWorkerReadback,readRosterWorkerReceipt} from "../scripts/verify-published-roster-worker.ts";
+{
+ const at=new Date(fixtureNow).toISOString(),now=fixtureNow+2000;
+ const staged={date,scope:"IDENTITY_METADATA_ONLY",ready:false,decision_eligible:false,markets:[{market:"tse" as const,ready:false,count:0},{market:"otc" as const,ready:true,count:881}]};
+ const actual={date,scope:staged.scope,ready:false,status:"PARTIAL",decision_eligible:false,price_eligible:false,markets:[{market:"tse" as const,ready:false,rows:0,source:"UNAVAILABLE",cache_status:"FRESH_READ",checked_at:new Date(now).toISOString()},{market:"otc" as const,ready:true,rows:881,source:"VERIFIED_RELAY",cache_status:"FRESH_READ",checked_at:new Date(now).toISOString()}]};
+ let calls=0;
+ const partial=await readRosterWorkerReceipt(staged,at,async(url,init)=>{calls++;assert.match(String(url),/\/health\/market-roster$/);assert.equal(init?.redirect,"manual");return Response.json(actual,{status:503});},()=>now);
+ assert.equal(calls,1);assert.equal(partial.status,"FRESH_PARTIAL_MATCH");assert.equal(partial.full_roster_readback,false);
+ const both={...staged,ready:true,markets:[{market:"tse" as const,ready:true,count:1065},staged.markets[1]]};
+ const recovered={...actual,status:"READY",ready:true,markets:[{...actual.markets[0],ready:true,rows:1065,source:"VERIFIED_RELAY"},actual.markets[1]]};
+ const full=assessRosterWorkerReadback(both,recovered,200,at,now);assert.equal(full.status,"FRESH_FULL_MATCH");assert.equal(full.full_roster_readback,true);assert.equal(full.cold_isolate_proven,false);
+ assert.equal(assessRosterWorkerReadback(both,actual,503,at,now).status,"NOT_CONVERGED");
+ const reused={...recovered,markets:recovered.markets.map(m=>({...m,cache_status:"REUSED"}))};
+ assert.equal(assessRosterWorkerReadback(both,reused,200,at,now).status,"MATCHED_NOT_FRESH");
+ assert.throws(()=>assessRosterWorkerReadback(both,{...recovered,decision_eligible:true},200,at,now),/CONTRACT/);
+ assert.throws(()=>assessRosterWorkerReadback(both,recovered,503,at,now),/STATUS/);
+ assert.throws(()=>assessRosterWorkerReadback(both,recovered,200,at,now+86400000),/CONTRACT/);
+ await assert.rejects(readRosterWorkerReceipt(staged,at,async()=>new Response("x".repeat(32769),{status:503}),()=>now),/BODY_LIMIT/);
+ console.log("Autonomous Writer to Worker receipt: partial, full, cache, mismatch, date, bounded response and no decision eligibility PASS");
+}
