@@ -50,7 +50,7 @@ jobs:
               except UnicodeDecodeError: body=raw.decode('cp950',errors='strict')
               rows=list(csv.reader(io.StringIO(body)))
               def clean(x): return re.sub(r'[\s\ufeff]+','',x)
-              aliases=[('資料日期','日期'),('代號','證券代號'),('名稱','證券名稱'),('收盤','收盤價'),('開盤','開盤價'),('最高','最高價'),('最低','最低價'),('成交股數',),('成交金額',)]
+              aliases=[('資料日期','日期'),('代號','證券代號'),('名稱','證券名稱'),('收盤','收盤價'),('開盤','開盤價'),('最高','最高價'),('最低','最低價'),('成交股數',),('成交金額',),('成交筆數',)]
               headers=[(i,[clean(x) for x in row]) for i,row in enumerate(rows[:20])]
               matched=[(i,fields) for i,fields in headers if all(sum(x in a for x in fields)==1 for a in aliases)]
               if len(matched)!=1: raise ValueError('HEADER_UNVERIFIED '+str(headers[:2])[:300])
@@ -64,21 +64,26 @@ jobs:
                   s=clean(s).replace(',','')
                   if not re.fullmatch(r'[0-9]+(?:\.[0-9]+)?',s): return None
                   return decimal.Decimal(s)
-              seen=set(); observed=set(); verified={}; invalid=[]
+              seen=set(); observed=set(); verified={}; no_trade=[]; invalid=[]; unpriced_evidence={}
               for row in rows[i+1:]:
                   if not any(clean(x) for x in row): continue
                   if len(row)<=max(indices): raise ValueError('ROW_SCHEMA')
-                  d,c,n,z,o,h,l,v,a=[clean(row[j]) for j in indices]
+                  d,c,n,z,o,h,l,v,a,t=[clean(row[j]) for j in indices]
                   if not re.fullmatch(r'[0-9A-Z]{4,12}',c) or not n or c in seen: raise ValueError('ROW_IDENTITY_OR_DUPLICATE')
                   seen.add(c); observed.add(day(d))
                   if c not in sample: continue
-                  close,op,hi,lo,vol,amount=map(num,(z,o,h,l,v,a))
-                  if None not in (close,op,hi,lo,vol,amount) and 0<lo<=min(close,op)<=max(close,op)<=hi and vol>0 and vol==vol.to_integral_value() and amount>0:
+                  close,op,hi,lo,vol,amount,trades=map(num,(z,o,h,l,v,a,t))
+                  if None not in (close,op,hi,lo,vol,amount,trades) and 0<lo<=min(close,op)<=max(close,op)<=hi and vol>0 and vol==vol.to_integral_value() and amount>0 and trades>0 and trades==trades.to_integral_value():
                       verified[c]={'close':str(close),'shares':str(vol),'value':str(amount)}
-                  else: invalid.append(c)
+                  else:
+                      unpriced_evidence[c]={'close':z,'open':o,'high':h,'low':l,'shares':v,'value':a,'trades':t}
+                      # Zero trades, shares and value plus no reported price. Never infer from an absent row.
+                      if vol==amount==trades==0 and all(x in ('','-','--','---') for x in (z,o,h,l)):
+                          no_trade.append(c)
+                      else: invalid.append(c)
               exact=observed=={date}
-              eligible=exact and len(verified)>=98
-              print('TPEX_OFFICIAL_CLOSE_DIAGNOSTIC',json.dumps({'source':url,'scope':'AFTER_CLOSE_ONLY','expected_date':str(date),'observed_dates':sorted(map(str,observed)),'sha256':hashlib.sha256(raw).hexdigest(),'rows':len(seen),'requested':100,'verified_close':len(verified) if exact else 0,'missing':sorted(set(sample)-seen),'invalid':invalid,'sample':{c:verified[c] for c in ('1815','3105','6274') if c in verified} if exact else {},'after_close_candidate_eligible':eligible,'intraday_eligible':False,'diagnostic_only':True}))
+              eligible=exact and len(verified)+len(no_trade)>=98
+              print('TPEX_OFFICIAL_CLOSE_DIAGNOSTIC',json.dumps({'source':url,'scope':'AFTER_CLOSE_ONLY','expected_date':str(date),'observed_dates':sorted(map(str,observed)),'sha256':hashlib.sha256(raw).hexdigest(),'rows':len(seen),'requested':100,'verified_close':len(verified) if exact else 0,'missing':sorted(set(sample)-seen),'invalid':invalid,'explicit_no_trade':no_trade if exact else [],'classified_of_requested':(len(verified)+len(no_trade))/100 if exact else 0,'unpriced_evidence':unpriced_evidence,'sample':{c:verified[c] for c in ('1815','3105','6274') if c in verified} if exact else {},'after_close_candidate_eligible':eligible,'intraday_eligible':False,'diagnostic_only':True}))
               if not eligible: raise SystemExit(1)
           except Exception as e:
               print('TPEX_OFFICIAL_CLOSE_DIAGNOSTIC_FAILED',type(e).__name__,str(e)[:400])
