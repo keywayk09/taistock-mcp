@@ -34,7 +34,7 @@ jobs:
               # Curl has a total transfer deadline; subprocess timeout also kills it.
               cmd=['curl','--silent','--show-error','--connect-timeout','4',
                    '--max-time',str(deadline),'--max-filesize',str(maximum),
-                   '--proto','=https','--user-agent','taistock-mcp-read-only-preflight/1.0',
+                   '--proto','=https','--compressed','--user-agent','taistock-mcp-read-only-preflight/1.0',
                    '--header','Accept: */*','--referer','https://mis.twse.com.tw/stock/index.jsp',
                    '--write-out','\\n%{http_code}',url]
               result=subprocess.run(cmd,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=deadline+2,check=False)
@@ -42,8 +42,8 @@ jobs:
               body,sep,code=result.stdout.rpartition(b'\n')
               if not sep or not code.isdigit() or len(body)>maximum: raise ValueError('HTTP_OR_BODY_LIMIT')
               return int(code),body
-          def bounded_get(url, maximum=12_000_000):
-              code,body=fetch_bounded(url,maximum)
+          def bounded_get(url, maximum=12_000_000, deadline=10):
+              code,body=fetch_bounded(url,maximum,deadline)
               if code!=200: raise ValueError('HTTP_'+str(code))
               return body
           raw = {}
@@ -71,7 +71,7 @@ jobs:
               print('EXISTING_ENVELOPE_UNOBSERVABLE')
           # Diagnostic only: independently dated official ISIN list and same-day MIS.
           # This does not authorize a new production source, write files or change gates.
-          import concurrent.futures, urllib.parse
+          import concurrent.futures, urllib.parse, math
           from html.parser import HTMLParser
           class IsinTable(HTMLParser):
               def __init__(self):
@@ -106,35 +106,61 @@ jobs:
                   out.add(match.group(1))
               if len(out)<(881 if market=='上櫃' else 1000): raise ValueError('ISIN_COVERAGE:'+str(len(out)))
               return out
+          def positive_number(value):
+              try:
+                  n=float(str(value).replace(',',''))
+                  return math.isfinite(n) and n>0
+              except (ValueError,TypeError):
+                  return False
+          assert positive_number('1,234.5') and not positive_number('-') and not positive_number('nan') and not positive_number('0')
           def quote_batch(market,codes):
               q=urllib.parse.urlencode({'ex_ch':'|'.join(market+'_'+c+'.tw' for c in codes),'json':'1','delay':'0'})
               raw=json.loads(bounded_get('https://mis.twse.com.tw/stock/api/getStockInfo.jsp?'+q,2_000_000))
               rows=raw.get('msgArray')
               if not isinstance(rows,list): raise ValueError('MIS_SCHEMA')
-              counts=collections.Counter(); seen=set(); good=set()
+              counts=collections.Counter(); seen=set(); good=set(); price_usable=set(); actual_trade=set()
               for row in rows:
                   code=str(row.get('c','')); date=str(row.get('d','')); ex=str(row.get('ex',''))
                   if code not in codes or ex!=market or code in seen: raise ValueError('MIS_IDENTITY')
                   seen.add(code); counts[date]+=1
-                  if date==day.strftime('%Y%m%d'): good.add(code)
-              return good,counts
+                  if date==day.strftime('%Y%m%d'):
+                      good.add(code)
+                      if any(positive_number(row.get(key)) for key in ('z','pz','y')): price_usable.add(code)
+                      if positive_number(row.get('z')): actual_trade.add(code)
+              return good,counts,price_usable,actual_trade
           def probe_isin(market,mode,market_label):
-              data=bounded_get('https://isin.twse.com.tw/isin/C_public.jsp?strMode='+mode)
+              data=bounded_get('https://isin.twse.com.tw/isin/C_public.jsp?strMode='+mode,12_000_000,18 if market=='tse' else 10)
               for encoding in ('utf-8','cp950','big5hkscs'):
                   try: html=data.decode(encoding); break
                   except UnicodeDecodeError: continue
               else: raise ValueError('ISIN_ENCODING')
               ids=parse_isin(html,market_label,day)
               result={'publication_date':day.isoformat(),'ordinary_count':len(ids)}
-              if market=='otc' and 'JSON' in raw:
-                  old={str(r.get('SecuritiesCompanyCode','')).strip() for r in raw['JSON'] if master.ordinary(str(r.get('SecuritiesCompanyCode','')).strip(),str(r.get('CompanyAbbreviation','')).strip())}
-                  result.update({'mopsfin_count':len(old),'intersection':len(old&ids),'new_only':sorted(ids-old),'old_only':sorted(old-ids)})
+              if market=='otc':
+                  for label, id_key, name_key, date_key in [('JSON','SecuritiesCompanyCode','CompanyAbbreviation','Date'),('CSV','公司代號','公司簡稱','出表日期')]:
+                      if label not in raw: continue
+                      old={str(r.get(id_key,'')).strip() for r in raw[label] if master.ordinary(str(r.get(id_key,'')).strip(),str(r.get(name_key,'')).strip())}
+                      result[label.lower()+'_comparison']={'count':len(old),'dates':sorted({str(r.get(date_key,'')).strip() for r in raw[label]}),'intersection':len(old&ids),'new_only':sorted(ids-old),'old_only':sorted(old-ids)}
               print('ISIN_PROBE',market,json.dumps(result,ensure_ascii=False,sort_keys=True))
               codes=sorted(ids)
-              # One bounded sample per market; never claim whole-market quote coverage.
-              sample=codes[::max(1,len(codes)//100)][:100]
-              good,counts=quote_batch(market,sample)
-              print('MIS_PROBE',market,json.dumps({'requested':len(sample),'same_day':len(good),'date_distribution':dict(counts),'missing_or_wrong_date':sorted(set(sample)-good),'scope':'SAMPLE_ONLY'},sort_keys=True))
+              if market=='otc':
+                  # Full independent OTC census, not a retry of the prior 100-symbol sample.
+                  # Bound the diagnostic to ten requests, three in flight, no retry.
+                  batches=[codes[i:i+100] for i in range(0,len(codes),100)]
+                  if len(batches)>10: raise ValueError('MIS_PROBE_REQUEST_BUDGET')
+                  good=set(); usable=set(); trades=set(); counts=collections.Counter(); errors=[]
+                  with concurrent.futures.ThreadPoolExecutor(max_workers=3) as batch_pool:
+                      pending={batch_pool.submit(quote_batch,market,batch):i+1 for i,batch in enumerate(batches)}
+                      for future in concurrent.futures.as_completed(pending):
+                          try:
+                              g,c,u,t=future.result(); good.update(g); counts.update(c); usable.update(u); trades.update(t)
+                          except Exception as exc: errors.append({'batch':pending[future],'error':str(exc)[:200]})
+                  qualified=len(usable)/len(codes)>=0.98 and not errors
+                  print('MIS_FULL_OTC_PROBE',json.dumps({'requested':len(codes),'same_day':len(good),'positive_price_basis':len(usable),'actual_trade_price':len(trades),'date_distribution':dict(counts),'coverage':len(usable)/len(codes),'missing_or_wrong_date':sorted(ids-good),'errors':errors,'candidate_98pct_pass':qualified,'scope':'DIAGNOSTIC_ONLY'},sort_keys=True))
+              else:
+                  sample=codes[::max(1,len(codes)//100)][:100]
+                  good,counts,usable,trades=quote_batch(market,sample)
+                  print('MIS_PROBE',market,json.dumps({'requested':len(sample),'same_day':len(good),'positive_price_basis':len(usable),'actual_trade_price':len(trades),'date_distribution':dict(counts),'missing_or_wrong_date':sorted(set(sample)-good),'scope':'SAMPLE_ONLY'},sort_keys=True))
           with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
               jobs={m:pool.submit(probe_isin,m,mode,label) for m,mode,label in [('tse','2','上市'),('otc','4','上櫃')]}
               for m,job in jobs.items():
