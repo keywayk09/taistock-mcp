@@ -698,3 +698,21 @@ import {compareTpexCompletedSession} from "../src/v6/tpex-official-close.ts";
  assert.equal(compareTpexCompletedSession(etfCsv,[trade,zero],roster,date,after).after_close_research_eligible,true);
 }
 console.log("TPEx dual official representation signed change, volume, value, roster identity and after-close isolation: PASS");
+
+import {qualifyTpexCompletedSession,parseTpexDailyEvidence} from "../src/v6/tpex-official-daily-snapshot.ts";
+{
+ const date="2026-12-10",now=Date.parse(date+"T06:01:00Z");
+ const roster=[{symbol:"1815",name:"富喬",sector:"電子"},{symbol:"3115",name:"富榮綱",sector:"其他"}];
+ const fields=["代號","名稱","開盤","最高","最低","收盤","成交股數","成交金額","漲跌"];
+ const raw={stat:"ok",date:"20261210",tables:[{fields,data:[["1815","富喬","116","118.5","112","113","1000","113000","+3"],["3115","富榮綱","--","--","--","--","0","0","--"]]}]};
+ const rows=parseTpexDailyEvidence(raw,date);
+ const header="資料日期,代號,名稱,收盤,漲跌,開盤,最高,最低,成交股數,成交金額,成交筆數\n";
+ const csv=parseTpexOfficialClose(header+"115/12/10,1815,富喬,113,+3,116,118.5,112,1000,113000,1\n115/12/10,3115,富榮綱,----,----,----,----,----,0,0,0\n",date,roster.map(r=>r.symbol));
+ const q=qualifyTpexCompletedSession(csv,rows,roster,date,now,2);
+ assert.equal(q.rows.length,2);assert.equal(q.rows[0].sector,"電子");assert.equal(q.rows[1].close,null);assert.equal(q.decision_eligible,false);assert.equal(q.production_eligible,false);assert.equal(q.intraday_eligible,false);
+ const bad=parseTpexDailyEvidence({...raw,tables:[{fields,data:[["1815","富喬","116","118.5","112","114","1000","113000","+3"],raw.tables[0].data[1]]} ]},date);
+ assert.equal(qualifyTpexCompletedSession(csv,bad,roster,date,now,2).rows.length,0);
+ assert.throws(()=>qualifyTpexCompletedSession(csv,rows,roster,date,now),/ROSTER_COVERAGE/);
+ assert.throws(()=>qualifyTpexCompletedSession(csv,rows,roster,date,now-120000,2),/WINDOW/);
+}
+console.log("Reusable TPEx after-close candidate returns only dual-verified rows and never authorizes decisions: PASS");

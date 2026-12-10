@@ -10,6 +10,8 @@ on:
       - 'scripts/capture-official-isin-relay.ts'
       - 'src/v6/tpex-company-master-recovery.ts'
       - 'src/v6/official-isin-mis.ts'
+      - 'src/v6/tpex-official-daily-snapshot.ts'
+      - 'src/v6/tpex-official-close.ts'
       - 'src/v6/mis-price-identity.ts'
       - 'src/v6/mis-batch-recovery.ts'
       - 'src/v6/stable-market-tools.ts'
