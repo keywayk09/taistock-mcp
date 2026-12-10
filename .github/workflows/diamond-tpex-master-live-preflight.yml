@@ -51,6 +51,119 @@ jobs:
                   print('EXISTING_ENVELOPE_REJECTED',type(e).__name__,str(e)[:200])
           else:
               print('EXISTING_ENVELOPE_UNOBSERVABLE')
+          # Diagnostic only: independently dated official ISIN list and same-day MIS.
+          # This does not authorize a new production source, write files or change gates.
+          import concurrent.futures, urllib.parse
+          from html.parser import HTMLParser
+          class IsinTable(HTMLParser):
+              def __init__(self):
+                  super().__init__(convert_charrefs=True)
+                  self.rows=[]; self.row=None; self.cell=None
+              def handle_starttag(self, tag, attrs):
+                  if tag=='tr': self.row=[]
+                  elif tag in ('td','th') and self.row is not None: self.cell=[]
+              def handle_data(self,data):
+                  if self.cell is not None: self.cell.append(data)
+              def handle_endtag(self,tag):
+                  if tag in ('td','th') and self.cell is not None:
+                      self.row.append(''.join(self.cell).strip()); self.cell=None
+                  elif tag=='tr' and self.row is not None:
+                      self.rows.append(self.row); self.row=None; self.cell=None
+          def bounded_get(url, maximum=12_000_000):
+              req=urllib.request.Request(url,headers={'User-Agent':'taistock-mcp-read-only-preflight/1.0','Accept':'*/*','Referer':'https://mis.twse.com.tw/stock/index.jsp'})
+              with urllib.request.urlopen(req,timeout=8) as resp:
+                  if resp.status!=200 or urllib.parse.urlsplit(resp.geturl()).hostname!=urllib.parse.urlsplit(url).hostname: raise ValueError('HTTP_OR_REDIRECT')
+                  data=resp.read(maximum+1)
+                  if len(data)>maximum: raise ValueError('BODY_LIMIT')
+                  return data
+          def parse_isin(html, market, date):
+              parser=IsinTable(); parser.feed(html)
+              dates=set(re.findall(r'(?:最近更新日期|更新日期)\s*[:：]?\s*(\d{4}/\d{1,2}/\d{1,2})',html.replace('&nbsp;',' ')))
+              # A date in text may be wrapped in tags; flatten only for header detection.
+              if not dates:
+                  dates=set(re.findall(r'(?:最近更新日期|更新日期)\s*[:：]?\s*(\d{4}/\d{1,2}/\d{1,2})',re.sub(r'<[^>]*>',' ',html).replace('&nbsp;',' ')))
+              if len(dates)!=1 or dt.datetime.strptime(next(iter(dates)),'%Y/%m/%d').date()!=date: raise ValueError('ISIN_PUBLICATION_DATE:'+str(sorted(dates)))
+              out=set()
+              for row in parser.rows:
+                  if len(row)<6: continue
+                  match=re.match(r'^([1-9]\d{3})\s+(.+)
+          failures = []
+          try:
+              import hashlib
+              url = 'https://raw.githubusercontent.com/keywayk09/taistock-mcp/market-data-relay/data/market-data/tpex-relay/'+day.isoformat()+'/company-master-v1.json'
+              published = json.loads(master.read(url))
+              computed = hashlib.sha256(published['payload'].encode()).hexdigest()
+              valid = master.valid(published,day)
+              print('PUBLISHED_MASTER',json.dumps({'date':published.get('source_date'),'rows':published.get('row_count'),'sha256':computed,'declared_sha256':published.get('sha256'),'valid':valid},sort_keys=True))
+              if not valid: failures.append('PUBLISHED_MASTER_INVALID')
+          except Exception as e:
+              print('PUBLISHED_MASTER_ERROR',type(e).__name__,str(e)[:200])
+              failures.append('PUBLISHED_MASTER_UNOBSERVABLE')
+          for endpoint in ('/health','/health/full-market'):
+              try:
+                  import urllib.error
+                  req = urllib.request.Request('https://taistock-mcp.keywayk09.workers.dev'+endpoint,headers={'User-Agent':'taistock-mcp-read-only-preflight/1.0','Accept':'application/json'})
+                  try:
+                      response = urllib.request.urlopen(req,timeout=45)
+                  except urllib.error.HTTPError as error:
+                      response = error
+                  with response:
+                      code = response.code
+                      body = json.load(response)
+                  print('LIVE_HEALTH',endpoint,code,json.dumps({'status':body.get('status'),'usable':body.get('usable'),'listed':body.get('listed'),'otc':body.get('otc'),'date_quality':body.get('date_quality')},ensure_ascii=False))
+                  valid = code == 200 and body.get('status') == 'ok'
+                  if endpoint == '/health/full-market':
+                      valid = valid and body.get('usable') is True and body.get('source_contract') == 'tw-full-market-source-contract/v1.0.0' and (body.get('listed') or {}).get('rows',0)>=400 and (body.get('otc') or {}).get('rows',0)>=250 and not (body.get('listed') or {}).get('errors') and not (body.get('otc') or {}).get('errors')
+                  if not valid: failures.append('LIVE_HEALTH_FAILED '+endpoint)
+              except Exception as e:
+                  print('LIVE_HEALTH_ERROR',endpoint,type(e).__name__,str(e)[:200])
+                  failures.append('LIVE_HEALTH_UNOBSERVABLE '+endpoint)
+          print('RECOVERY_GATE',json.dumps(failures))
+          if failures: raise SystemExit(1)
+          PY
+,row[0])
+                  if not match or not row[5].startswith('ES'): continue
+                  if row[3] != market: raise ValueError('ISIN_WRONG_MARKET')
+                  if dt.datetime.strptime(row[2],'%Y/%m/%d').date()>date: continue
+                  if not re.fullmatch(r'[A-Z0-9]{12}',row[1]): raise ValueError('ISIN_IDENTITY')
+                  if match.group(1) in out: raise ValueError('ISIN_DUPLICATE')
+                  out.add(match.group(1))
+              if len(out)<(881 if market=='上櫃' else 1000): raise ValueError('ISIN_COVERAGE:'+str(len(out)))
+              return out
+          def quote_batch(market,codes):
+              q=urllib.parse.urlencode({'ex_ch':'|'.join(market+'_'+c+'.tw' for c in codes),'json':'1','delay':'0'})
+              raw=json.loads(bounded_get('https://mis.twse.com.tw/stock/api/getStockInfo.jsp?'+q,2_000_000))
+              rows=raw.get('msgArray')
+              if not isinstance(rows,list): raise ValueError('MIS_SCHEMA')
+              counts=collections.Counter(); seen=set(); good=set()
+              for row in rows:
+                  code=str(row.get('c','')); date=str(row.get('d','')); ex=str(row.get('ex',''))
+                  if code not in codes or ex!=market or code in seen: raise ValueError('MIS_IDENTITY')
+                  seen.add(code); counts[date]+=1
+                  if date==day.strftime('%Y%m%d'): good.add(code)
+              return good,counts
+          def probe_isin(market,mode,market_label):
+              data=bounded_get('https://isin.twse.com.tw/isin/C_public.jsp?strMode='+mode)
+              for encoding in ('utf-8','cp950','big5hkscs'):
+                  try: html=data.decode(encoding); break
+                  except UnicodeDecodeError: continue
+              else: raise ValueError('ISIN_ENCODING')
+              ids=parse_isin(html,market_label,day)
+              result={'publication_date':day.isoformat(),'ordinary_count':len(ids)}
+              if market=='otc' and 'JSON' in raw:
+                  old={str(r.get('SecuritiesCompanyCode','')).strip() for r in raw['JSON'] if master.ordinary(str(r.get('SecuritiesCompanyCode','')).strip(),str(r.get('CompanyAbbreviation','')).strip())}
+                  result.update({'mopsfin_count':len(old),'intersection':len(old&ids),'new_only':sorted(ids-old),'old_only':sorted(old-ids)})
+              print('ISIN_PROBE',market,json.dumps(result,ensure_ascii=False,sort_keys=True))
+              codes=sorted(ids)
+              # One bounded sample per market; never claim whole-market quote coverage.
+              sample=codes[::max(1,len(codes)//100)][:100]
+              good,counts=quote_batch(market,sample)
+              print('MIS_PROBE',market,json.dumps({'requested':len(sample),'same_day':len(good),'date_distribution':dict(counts),'missing_or_wrong_date':sorted(set(sample)-good),'scope':'SAMPLE_ONLY'},sort_keys=True))
+          with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+              jobs={m:pool.submit(probe_isin,m,mode,label) for m,mode,label in [('tse','2','上市'),('otc','4','上櫃')]}
+              for m,job in jobs.items():
+                  try: job.result()
+                  except Exception as exc: print('ISIN_MIS_PROBE_ERROR',m,type(exc).__name__,str(exc)[:200])
           # Independent readback of the existing writer's published evidence.
           failures = []
           try:
