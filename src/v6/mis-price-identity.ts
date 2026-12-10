@@ -31,6 +31,39 @@ export function resolveMisPriceIdentity(raw:Raw) {
   const trade_value_basis=close!==null?"last_x_volume_estimate" as const:trade_volume===0?"no_trade" as const:"unavailable" as const;
   return {open,high,low,close,previous_close,change,change_percent,trade_volume,trade_value,trade_value_basis,price_status};
 }
+// Describe why a raw, identity-checked quote cannot qualify. No inference
+// from pz, yesterday's close, an order book or the completed-session close.
+export function inspectMisPriceEvidence(raw:Raw){
+  const p=resolveMisPriceIdentity(raw);
+  const z=positive(raw.z),pz=positive(raw.pz);
+  const reason=p.price_status==="NO_TRADE"?"NO_TRADE":
+    p.trade_volume===null?"VOLUME_UNAVAILABLE":
+    z===null?(String(raw.z??"").trim()===""||/^-+$/.test(String(raw.z).trim())?"Z_MISSING":"Z_INVALID"):
+    p.price_status==="PRICE_IDENTITY_INVALID"?"Z_OR_OHLC_INVALID":
+    p.previous_close===null?"REFERENCE_PRICE_UNAVAILABLE":"VERIFIED";
+  return {symbol:String(raw.c??""),reason,price_status:p.price_status,volume:p.trade_volume,
+    z,pz,previous_close:p.previous_close,open:p.open,high:p.high,low:p.low,
+    raw_z:String(raw.z??"").slice(0,32),raw_pz:String(raw.pz??"").slice(0,32),quote_time:String(raw.t??"").slice(0,32),
+    pz_used_as_trade:false as const};
+}
+export function compareMisPriceEvidenceToCompletedSession(evidence:readonly ReturnType<typeof inspectMisPriceEvidence>[],qualified:readonly StableSnapshotRow[]){
+  const byId=new Map(qualified.map(r=>[r.symbol,r]));
+  if(byId.size!==qualified.length||qualified.some(r=>r.market!=="TPEx"||r.trade_value_basis!=="official"&&r.trade_value_basis!=="no_trade"))throw Error("MIS_DIAGNOSTIC_CLOSE_IDENTITY");
+  const unknown=evidence.filter(r=>r.reason!=="VERIFIED"&&r.reason!=="NO_TRADE");
+  const seen=new Set<string>();const counts:Record<string,number>={};
+  const samples:object[]=[];
+  for(const r of unknown){
+    if(!r.symbol||seen.has(r.symbol))throw Error("MIS_DIAGNOSTIC_DUPLICATE");
+    seen.add(r.symbol);
+    const c=byId.get(r.symbol);
+    const sameVolume=c?.trade_volume!==null&&c?.trade_volume!==undefined&&r.volume===c.trade_volume;
+    const observedClose=c?.price_status==="TRADE_VERIFIED"&&c.close!==null?c.close:null;
+    const key=observedClose===null?"NO_QUALIFIED_CLOSE":!sameVolume?"CUMULATIVE_VOLUME_DIFFERS":r.pz===null?"NO_PZ":Math.abs(r.pz-observedClose)<1e-8?"PZ_EQUALS_CLOSE":"PZ_DIFFERS_FROM_CLOSE";
+    counts[key]=(counts[key]??0)+1;
+    if(samples.length<12)samples.push({...r,completed_session_close:observedClose,completed_session_volume:c?.trade_volume??null,comparison:key});
+  }
+  return {unknown_observed:unknown.length,comparison_counts:counts,samples,scope:"COMPLETED_SESSION_DIAGNOSTIC_ONLY" as const,pz_used_as_trade:false as const,decision_eligible:false as const};
+}
 type QualityRow={close:number|null;change_percent:number|null;trade_volume:number|null;trade_value:number|null;price_status?:MisPriceStatus};
 export function inspectMarketPriceQuality(rows:readonly QualityRow[],minimum=0.98,expectedRosterCount=rows.length){
   const total=Math.max(rows.length,expectedRosterCount);

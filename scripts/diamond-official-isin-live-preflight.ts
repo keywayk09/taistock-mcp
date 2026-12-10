@@ -7,9 +7,9 @@ import {join,resolve} from "node:path";
 import {captureIsinRoster} from "./capture-official-isin-relay.ts";
 import {loadTpexOfficialClose} from "../src/v6/tpex-official-close.ts";
 import {parseTpexDailyEvidence,probeTpexDaily,qualifyTpexCompletedSession,type DailyEvidenceRow} from "../src/v6/tpex-official-daily-snapshot.ts";
-import {loadOfficialIsinSnapshot,loadIsinRelay,parseIsinRelayEnvelope,ISIN_MINIMUM,type IsinMarket} from "../src/v6/official-isin-mis.ts";
+import {loadOfficialIsinSnapshot,loadIsinMisRows,loadIsinRelay,parseIsinRelayEnvelope,ISIN_MINIMUM,type IsinMarket} from "../src/v6/official-isin-mis.ts";
 import {loadTpexCompanyMasterRelay,parseTpexMasterRelay,type TpexCompanyMeta} from "../src/v6/tpex-company-master-recovery.ts";
-import {inspectMarketPriceQuality,isOrdinaryStock,rankingRows} from "../src/v6/mis-price-identity.ts";
+import {inspectMarketPriceQuality,isOrdinaryStock,rankingRows,inspectMisPriceEvidence,compareMisPriceEvidenceToCompletedSession} from "../src/v6/mis-price-identity.ts";
 import type {StableSnapshotRow,MarketSnapshot} from "../src/v6/stable-market-tools.ts";
 import {inspectMarketSnapshotDate,taipeiSnapshotDate,normalizeSnapshotDate} from "../src/v6/market-snapshot-date.ts";
 
@@ -185,8 +185,17 @@ async function preflightRoster(market:IsinMarket,date:string){
     return roster;
   }
 }
+const quoteEvidence=new Map<IsinMarket,ReturnType<typeof inspectMisPriceEvidence>[]>();
 const candidates=await Promise.allSettled((["tse","otc"] as const).map(async market=>{
-  const snapshot=await loadOfficialIsinSnapshot(market,date,preflightRoster);
+  const snapshot=await loadOfficialIsinSnapshot(market,date,preflightRoster,async roster=>{
+    const result=await loadIsinMisRows(roster);
+    const evidence=result.rows.map(r=>inspectMisPriceEvidence(r.raw));
+    quoteEvidence.set(market,evidence);
+    const reasons:Record<string,number>={};
+    for(const r of evidence)reasons[r.reason]=(reasons[r.reason]??0)+1;
+    console.log("MIS_PRICE_EVIDENCE_CAUSES",JSON.stringify({market,date,expected:roster.rows.length,observed:evidence.length,missing:roster.rows.length-evidence.length,reasons,unknown_sample:evidence.filter(r=>r.reason!=="VERIFIED"&&r.reason!=="NO_TRADE").slice(0,12),pz_used_as_trade:false,additional_quote_requests:0}));
+    return result;
+  });
   const expected=snapshot.expected_roster_count??0;
   const dateQuality=inspectMarketSnapshotDate(snapshot.rows,date);
   const priceQuality=inspectMarketPriceQuality(snapshot.rows,0.98,expected);
@@ -236,6 +245,7 @@ const evidence=await dailyEvidence;
        // Pass all ordinary-stock JSON rows, not the already filtered intersection.
        const {rows:qualifiedRows,...joint}=qualifyTpexCompletedSession(csv,rows,roster,date);
        console.log("CANDIDATE_TPEX_DUAL_CLOSE_QUALIFIED_ROWS",JSON.stringify({date,count:qualifiedRows.length,production_eligible:false,decision_eligible:false}));
+       if(quoteEvidence.has("otc")&&qualifiedRows.length)console.log("MIS_PRICE_COMPLETED_SESSION_COMPARISON",JSON.stringify({date,...compareMisPriceEvidenceToCompletedSession(quoteEvidence.get("otc")!,qualifiedRows),additional_quote_requests:0}));
        console.log("CANDIDATE_TPEX_DUAL_CLOSE",JSON.stringify({...joint,roster_source:rosterSource,production_eligible:false}));
      }catch(e){console.log("CANDIDATE_TPEX_DUAL_CLOSE_UNOBSERVABLE",String(e));}
    }else console.log("CANDIDATE_TPEX_DUAL_CLOSE_BLOCKED","INDEPENDENT_ROSTER_UNAVAILABLE");

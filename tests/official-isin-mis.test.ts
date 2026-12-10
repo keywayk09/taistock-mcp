@@ -245,3 +245,25 @@ import {ISIN_ROSTER_FRESH_MS,ISIN_ROSTER_RECOVERY_MAX_MS,ISIN_ROSTER_RECOVERY_CO
  assert.equal(quoteCalls,2);assert.match(second.fallback_errors!.join(","),/RECOVERY_COOLDOWN/);
 }
 console.log("ISIN bounded same-day metadata recovery, immutable cache, semantic rejection and independent fresh quotes: PASS");
+
+import {inspectMisPriceEvidence,compareMisPriceEvidenceToCompletedSession} from "../src/v6/mis-price-identity.ts";
+{
+ const raw={c:"1815",z:"-",pz:"113",o:"116",h:"118.5",l:"112",v:"12",y:"110",t:"13:30:00"};
+ const missing=inspectMisPriceEvidence(raw);
+ assert.equal(missing.reason,"Z_MISSING");
+ assert.equal(missing.z,null);assert.equal(missing.pz,113);assert.equal(missing.pz_used_as_trade,false);
+ assert.equal(inspectMisPriceEvidence({...raw,z:"113"}).reason,"VERIFIED");
+ assert.equal(inspectMisPriceEvidence({...raw,z:"119"}).reason,"Z_OR_OHLC_INVALID");
+ assert.equal(inspectMisPriceEvidence({...raw,z:"113",y:"-"}).reason,"REFERENCE_PRICE_UNAVAILABLE");
+ assert.equal(inspectMisPriceEvidence({...raw,v:"-"}).reason,"VOLUME_UNAVAILABLE");
+ assert.equal(inspectMisPriceEvidence({...raw,v:"0"}).reason,"NO_TRADE");
+ const close:import("../src/v6/stable-market-tools.ts").StableSnapshotRow={market:"TPEx",symbol:"1815",name:"富喬",sector:"",open:116,high:118.5,low:112,close:113,previous_close:110,change:3,change_percent:2.73,trade_volume:12000,trade_value:1356000,trade_value_basis:"official",price_status:"TRADE_VERIFIED",last_updated:"2026-12-10",source:"official dual"};
+ const out=compareMisPriceEvidenceToCompletedSession([missing],[close]);
+ assert.equal(out.comparison_counts.PZ_EQUALS_CLOSE,1);assert.equal(out.decision_eligible,false);
+ assert.equal(compareMisPriceEvidenceToCompletedSession([missing],[{...close,trade_volume:13000}]).comparison_counts.CUMULATIVE_VOLUME_DIFFERS,1);
+ assert.equal(compareMisPriceEvidenceToCompletedSession([missing],[{...close,close:112}]).comparison_counts.PZ_DIFFERS_FROM_CLOSE,1);
+ assert.equal(compareMisPriceEvidenceToCompletedSession([missing],[]).comparison_counts.NO_QUALIFIED_CLOSE,1);
+ assert.throws(()=>compareMisPriceEvidenceToCompletedSession([missing,missing],[close]),/DUPLICATE/);
+ assert.throws(()=>compareMisPriceEvidenceToCompletedSession([missing],[{...close,trade_value_basis:"last_x_volume_estimate"}]),/IDENTITY/);
+}
+console.log("MIS unknown-price evidence causes and completed-session comparison without price substitution: PASS");
