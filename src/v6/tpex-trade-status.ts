@@ -5,7 +5,7 @@ export const TPEX_TRADE_STATUS_TIMEOUT_MS=3_000;
 const MAX_BYTES=262_144;
 export type TpexTradeStatusEvidence={date:string;source:typeof TPEX_TRADE_STATUS_URL;row_count:number;suspended:string[]};
 
-function parseCsv(text:string){
+export function parseCsv(text:string){
   const rows:string[][]=[];let row:string[]=[],cell="",quoted=false,closed=false;
   const field=()=>{row.push(cell);cell="";closed=false;};
   const line=()=>{field();rows.push(row);row=[];};

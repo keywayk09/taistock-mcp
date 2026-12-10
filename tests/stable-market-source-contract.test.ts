@@ -631,3 +631,34 @@ import {parseTpexTradeStatus,loadTpexTradeStatus,TPEX_TRADE_STATUS_URL} from "..
 }
 assert.match(stable,/taipeiSnapshotDate\(\),Date.now,loadTpexTradeStatus/);
 console.log("Official TPEx exact-date suspension classification, missing-only repair and unchanged denominator: PASS");
+
+import {parseTpexOfficialClose,loadTpexOfficialClose,isTpexCloseWindow,TPEX_OFFICIAL_CLOSE_URL} from "../src/v6/tpex-official-close.ts";
+{
+ const date="2026-12-10",after=Date.parse(date+"T06:00:00Z");
+ const head="資料日期,代號,名稱,收盤,開盤,最高,最低,成交股數,成交金額,成交筆數\n";
+ const traded="115/12/10,1815,富喬,113,116,118.5,112,\"77,126,000\",8892195500,100\n";
+ const zero=(code:string)=>"115/12/10,"+code+",Fixture,----,----,----,----,0,0,0\n";
+ const roster=["1815","3115","5601","4804"];
+ const csv=head+traded+zero("3115")+zero("5601");
+ const r=parseTpexOfficialClose(csv,date,roster);
+ assert.equal(r.verified_close,1);assert.deepEqual(r.explicit_no_trade,["3115","5601"]);
+ assert.deepEqual(r.missing,["4804"]);assert.equal(r.rows[1].close,null);
+ assert.equal(r.classified_of_requested,0.75);assert.equal(r.after_close_candidate_eligible,false);
+ assert.equal(r.intraday_eligible,false);assert.equal(r.decision_eligible,false);
+ assert.equal(r.rows[0].trade_volume,77126000);
+ const ninetyNine=Array.from({length:99},(_,i)=>String(1000+i));
+ const full=parseTpexOfficialClose(head+ninetyNine.map(zero).join(""),date,[...ninetyNine,"4804"]);
+ assert.equal(full.classified_of_requested,0.99);assert.equal(full.after_close_candidate_eligible,true);assert.equal(full.intraday_eligible,false);
+ assert.equal(parseTpexOfficialClose(csv.replace("----,----,----,----,0,0,0","113,----,----,----,0,0,0"),date,roster).invalid[0],"3115");
+ assert.equal(parseTpexOfficialClose(csv.replace("----,----,----,----,0,0,0","----,----,----,----,0,0,1"),date,roster).invalid[0],"3115");
+ assert.throws(()=>parseTpexOfficialClose(csv+zero("3115"),date,roster),/IDENTITY/);
+ assert.throws(()=>parseTpexOfficialClose(csv.replace("115/12/10","115/12/09"),date,roster),/DATE/);
+ assert.throws(()=>parseTpexOfficialClose(csv,date,["1815","1815"]),/ROSTER/);
+ assert.equal(isTpexCloseWindow(date,after-1),false);assert.equal(isTpexCloseWindow(date,after),true);
+ let calls=0;
+ const fetcher:typeof fetch=async(url,init)=>{calls++;assert.equal(url,TPEX_OFFICIAL_CLOSE_URL);assert.equal(init?.redirect,"manual");assert.ok(init?.signal);return new Response(csv);};
+ await assert.rejects(loadTpexOfficialClose(date,roster,fetcher,after-1),/WINDOW/);
+ assert.equal(calls,0);assert.equal((await loadTpexOfficialClose(date,roster,fetcher,after)).verified_close,1);
+ await assert.rejects(loadTpexOfficialClose(date,roster,async()=>new Response("",{status:302}),after),/HTTP_302/);
+}
+console.log("TPEx official after-close exact roster, four-dash zero-trade classification and live decision isolation: PASS");
