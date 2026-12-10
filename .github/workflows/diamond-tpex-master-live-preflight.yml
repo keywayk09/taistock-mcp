@@ -86,42 +86,7 @@ jobs:
               out=set()
               for row in parser.rows:
                   if len(row)<6: continue
-                  match=re.match(r'^([1-9]\d{3})\s+(.+)
-          failures = []
-          try:
-              import hashlib
-              url = 'https://raw.githubusercontent.com/keywayk09/taistock-mcp/market-data-relay/data/market-data/tpex-relay/'+day.isoformat()+'/company-master-v1.json'
-              published = json.loads(master.read(url))
-              computed = hashlib.sha256(published['payload'].encode()).hexdigest()
-              valid = master.valid(published,day)
-              print('PUBLISHED_MASTER',json.dumps({'date':published.get('source_date'),'rows':published.get('row_count'),'sha256':computed,'declared_sha256':published.get('sha256'),'valid':valid},sort_keys=True))
-              if not valid: failures.append('PUBLISHED_MASTER_INVALID')
-          except Exception as e:
-              print('PUBLISHED_MASTER_ERROR',type(e).__name__,str(e)[:200])
-              failures.append('PUBLISHED_MASTER_UNOBSERVABLE')
-          for endpoint in ('/health','/health/full-market'):
-              try:
-                  import urllib.error
-                  req = urllib.request.Request('https://taistock-mcp.keywayk09.workers.dev'+endpoint,headers={'User-Agent':'taistock-mcp-read-only-preflight/1.0','Accept':'application/json'})
-                  try:
-                      response = urllib.request.urlopen(req,timeout=45)
-                  except urllib.error.HTTPError as error:
-                      response = error
-                  with response:
-                      code = response.code
-                      body = json.load(response)
-                  print('LIVE_HEALTH',endpoint,code,json.dumps({'status':body.get('status'),'usable':body.get('usable'),'listed':body.get('listed'),'otc':body.get('otc'),'date_quality':body.get('date_quality')},ensure_ascii=False))
-                  valid = code == 200 and body.get('status') == 'ok'
-                  if endpoint == '/health/full-market':
-                      valid = valid and body.get('usable') is True and body.get('source_contract') == 'tw-full-market-source-contract/v1.0.0' and (body.get('listed') or {}).get('rows',0)>=400 and (body.get('otc') or {}).get('rows',0)>=250 and not (body.get('listed') or {}).get('errors') and not (body.get('otc') or {}).get('errors')
-                  if not valid: failures.append('LIVE_HEALTH_FAILED '+endpoint)
-              except Exception as e:
-                  print('LIVE_HEALTH_ERROR',endpoint,type(e).__name__,str(e)[:200])
-                  failures.append('LIVE_HEALTH_UNOBSERVABLE '+endpoint)
-          print('RECOVERY_GATE',json.dumps(failures))
-          if failures: raise SystemExit(1)
-          PY
-,row[0])
+                  match=re.fullmatch(r'([1-9]\d{3})\s+(.+)',row[0])
                   if not match or not row[5].startswith('ES'): continue
                   if row[3] != market: raise ValueError('ISIN_WRONG_MARKET')
                   if dt.datetime.strptime(row[2],'%Y/%m/%d').date()>date: continue
