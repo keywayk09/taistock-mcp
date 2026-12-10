@@ -5,7 +5,12 @@ on:
     paths:
       - '.github/workflows/diamond-tpex-master-live-preflight.yml'
       - 'scripts/capture-tpex-company-master-relay.py'
+      - 'scripts/diamond-official-isin-live-preflight.ts'
       - 'src/v6/tpex-company-master-recovery.ts'
+      - 'src/v6/official-isin-mis.ts'
+      - 'src/v6/mis-price-identity.ts'
+      - 'src/v6/mis-batch-recovery.ts'
+      - 'src/v6/stable-market-tools.ts'
 
 permissions:
   contents: read
@@ -16,209 +21,13 @@ jobs:
     timeout-minutes: 3
     steps:
       - uses: actions/checkout@v4
-      - name: Verify existing fixture and inspect live official sources
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify original writer and candidate branch fixtures
         run: |
           set -euo pipefail
           python3 scripts/capture-tpex-company-master-relay.py --self-test
-          python3 -u - <<'PY'
-          import collections, csv, datetime as dt, importlib.util, io, json, pathlib, re, urllib.request
-          from zoneinfo import ZoneInfo
-          spec = importlib.util.spec_from_file_location('master', 'scripts/capture-tpex-company-master-relay.py')
-          master = importlib.util.module_from_spec(spec)
-          spec.loader.exec_module(master)
-          day = dt.datetime.now(ZoneInfo('Asia/Taipei')).date()
-          expected = f'{day.year-1911}{day.month:02d}{day.day:02d}'
-          import subprocess
-          def fetch_bounded(url, maximum=12_000_000, deadline=10):
-              # Socket inactivity timeouts alone do not bound DNS/redirect/slow bodies.
-              # Curl has a total transfer deadline; subprocess timeout also kills it.
-              cmd=['curl','--silent','--show-error','--connect-timeout','4',
-                   '--max-time',str(deadline),'--max-filesize',str(maximum),
-                   '--proto','=https','--compressed','--user-agent','taistock-mcp-read-only-preflight/1.0',
-                   '--header','Accept: */*','--referer','https://mis.twse.com.tw/stock/index.jsp',
-                   '--write-out','\\n%{http_code}',url]
-              result=subprocess.run(cmd,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=deadline+2,check=False)
-              if result.returncode: raise ValueError('TRANSFER_FAILED_'+str(result.returncode)+':'+result.stderr.decode('utf-8','replace')[:160])
-              body,sep,code=result.stdout.rpartition(b'\n')
-              if not sep or not code.isdigit() or len(body)>maximum: raise ValueError('HTTP_OR_BODY_LIMIT')
-              return int(code),body
-          def bounded_get(url, maximum=12_000_000, deadline=10):
-              code,body=fetch_bounded(url,maximum,deadline)
-              if code!=200: raise ValueError('HTTP_'+str(code))
-              return body
-          raw = {}
-          for label, url in [('JSON',master.JSON_URL),('CSV',master.CSV_URL)]:
-              try:
-                  body = bounded_get(url).decode('utf-8-sig')
-                  rows = json.loads(body) if label == 'JSON' else list(csv.DictReader(io.StringIO(body)))
-                  if not isinstance(rows,list) or not rows: raise ValueError('EMPTY_OR_SCHEMA')
-                  date_key = 'Date' if label == 'JSON' else '出表日期'
-                  id_key = 'SecuritiesCompanyCode' if label == 'JSON' else '公司代號'
-                  name_key = 'CompanyAbbreviation' if label == 'JSON' else '公司簡稱'
-                  dates = collections.Counter(str(r.get(date_key,'')).strip() for r in rows)
-                  ids = [str(r.get(id_key,'')).strip() for r in rows if master.ordinary(str(r.get(id_key,'')).strip(),str(r.get(name_key,'')).strip())]
-                  print('MASTER_PROBE',label,json.dumps({'rows':len(rows),'ordinary_count':len(ids),'unique':len(set(ids)),'dates':dict(dates),'expected':expected,'date_field_present':date_key in rows[0]},ensure_ascii=False,sort_keys=True))
-                  raw[label] = rows
-              except Exception as e:
-                  print('MASTER_PROBE_ERROR', label, type(e).__name__, str(e)[:200])
-          if len(raw)==2:
-              try:
-                  e = master.make_envelope(raw['JSON'],raw['CSV'],day)
-                  print('EXISTING_ENVELOPE_PASS',e['source_date'],e['row_count'],e['sha256'])
-              except Exception as e:
-                  print('EXISTING_ENVELOPE_REJECTED',type(e).__name__,str(e)[:200])
-          else:
-              print('EXISTING_ENVELOPE_UNOBSERVABLE')
-          # Diagnostic only: independently dated official ISIN list and same-day MIS.
-          # This does not authorize a new production source, write files or change gates.
-          import concurrent.futures, urllib.parse, math
-          from html.parser import HTMLParser
-          class IsinTable(HTMLParser):
-              def __init__(self):
-                  super().__init__(convert_charrefs=True)
-                  self.rows=[]; self.row=None; self.cell=None
-              def handle_starttag(self, tag, attrs):
-                  if tag=='tr': self.row=[]
-                  elif tag in ('td','th') and self.row is not None: self.cell=[]
-              def handle_data(self,data):
-                  if self.cell is not None: self.cell.append(data)
-              def handle_endtag(self,tag):
-                  if tag in ('td','th') and self.cell is not None:
-                      self.row.append(''.join(self.cell).strip()); self.cell=None
-                  elif tag=='tr' and self.row is not None:
-                      self.rows.append(self.row); self.row=None; self.cell=None
-          def parse_isin(html, market, date):
-              parser=IsinTable(); parser.feed(html)
-              dates=set(re.findall(r'(?:最近更新日期|更新日期)\s*[:：]?\s*(\d{4}/\d{1,2}/\d{1,2})',html.replace('&nbsp;',' ')))
-              # A date in text may be wrapped in tags; flatten only for header detection.
-              if not dates:
-                  dates=set(re.findall(r'(?:最近更新日期|更新日期)\s*[:：]?\s*(\d{4}/\d{1,2}/\d{1,2})',re.sub(r'<[^>]*>',' ',html).replace('&nbsp;',' ')))
-              if len(dates)!=1 or dt.datetime.strptime(next(iter(dates)),'%Y/%m/%d').date()!=date: raise ValueError('ISIN_PUBLICATION_DATE:'+str(sorted(dates)))
-              out=set(); wrong_market=collections.Counter(); wrong_examples=[]
-              for row in parser.rows:
-                  if len(row)<6: continue
-                  match=re.fullmatch(r'([1-9]\d{3})\s+(.+)',row[0])
-                  if not match or not row[5].startswith('ES'): continue
-                  if row[3] != market:
-                      wrong_market[row[3]]+=1
-                      if len(wrong_examples)<12: wrong_examples.append({'code':match.group(1),'market':row[3],'cfi':row[5]})
-                      continue
-                  if dt.datetime.strptime(row[2],'%Y/%m/%d').date()>date: continue
-                  if not re.fullmatch(r'[A-Z0-9]{12}',row[1]): raise ValueError('ISIN_IDENTITY')
-                  if match.group(1) in out: raise ValueError('ISIN_DUPLICATE')
-                  out.add(match.group(1))
-              if len(out)<(881 if market=='上櫃' else 1000): raise ValueError('ISIN_COVERAGE:'+str(len(out))+'; other_market='+str(dict(wrong_market)))
-              return out,dict(wrong_market),wrong_examples
-          def positive_number(value):
-              try:
-                  n=float(str(value).replace(',',''))
-                  return math.isfinite(n) and n>0
-              except (ValueError,TypeError):
-                  return False
-          assert positive_number('1,234.5') and not positive_number('-') and not positive_number('nan') and not positive_number('0')
-          def inspect_quotes(rows,market,codes,expected_date):
-              if not isinstance(rows,list): raise ValueError('MIS_SCHEMA')
-              counts=collections.Counter(); grouped=collections.defaultdict(list); anomalies=[]
-              for row in rows:
-                  if not isinstance(row,dict):
-                      anomalies.append({'reason':'ROW_SCHEMA'}); continue
-                  code=str(row.get('c','')); ex=str(row.get('ex',''))
-                  if code not in codes:
-                      anomalies.append({'reason':'UNREQUESTED_CODE','code':code,'market':ex}); continue
-                  grouped[code].append(row)
-              good=set(); price_usable=set(); actual_trade=set()
-              for code, group in grouped.items():
-                  # Never pick one arbitrary row from conflicting/duplicate responses.
-                  if len(group)!=1:
-                      anomalies.append({'reason':'DUPLICATE_CODE','code':code,'count':len(group),'markets':sorted({str(row.get('ex','')) for row in group})}); continue
-                  row=group[0]; date=str(row.get('d','')); ex=str(row.get('ex',''))
-                  if ex!=market:
-                      anomalies.append({'reason':'MARKET_MISMATCH','code':code,'market':ex}); continue
-                  counts[date]+=1
-                  if date==expected_date:
-                      good.add(code)
-                      if any(positive_number(row.get(key)) for key in ('z','pz','y')): price_usable.add(code)
-                      if positive_number(row.get('z')): actual_trade.add(code)
-              return good,counts,price_usable,actual_trade,anomalies
-          # Fixture: independent valid rows survive diagnostic isolation; suspect rows never qualify.
-          fixture_date='20261210'
-          fixture=[{'c':'1001','ex':'otc','d':fixture_date,'z':'10'},
-                   {'c':'1002','ex':'tse','d':fixture_date,'z':'10'},
-                   {'c':'1003','ex':'otc','d':fixture_date,'z':'10'},
-                   {'c':'1003','ex':'otc','d':fixture_date,'z':'11'},
-                   {'c':'9999','ex':'otc','d':fixture_date,'z':'10'},
-                   {'c':'1004','ex':'otc','d':'20261209','z':'10'},
-                   {'c':'1005','ex':'otc','d':fixture_date,'z':'-','y':'12'}]
-          g,c,u,t,an=inspect_quotes(fixture,'otc',['1001','1002','1003','1004','1005'],fixture_date)
-          assert g==u=={'1001','1005'} and t=={'1001'} and len(an)==3 and c['20261209']==1
-          print('MIS_IDENTITY_ISOLATION_FIXTURE PASS')
-          def quote_batch(market,codes):
-              q=urllib.parse.urlencode({'ex_ch':'|'.join(market+'_'+c+'.tw' for c in codes),'json':'1','delay':'0'})
-              raw=json.loads(bounded_get('https://mis.twse.com.tw/stock/api/getStockInfo.jsp?'+q,2_000_000))
-              return inspect_quotes(raw.get('msgArray'),market,codes,day.strftime('%Y%m%d'))
-          def probe_isin(market,mode,market_label):
-              data=bounded_get('https://isin.twse.com.tw/isin/C_public.jsp?strMode='+mode,12_000_000,18 if market=='tse' else 10)
-              for encoding in ('utf-8','cp950','big5hkscs'):
-                  try: html=data.decode(encoding); break
-                  except UnicodeDecodeError: continue
-              else: raise ValueError('ISIN_ENCODING')
-              ids,other_market,examples=parse_isin(html,market_label,day)
-              result={'publication_date':day.isoformat(),'ordinary_count':len(ids),'other_market_counts':other_market,'other_market_examples':examples,'market_classification_clean':not other_market}
-              if market=='otc':
-                  for label, id_key, name_key, date_key in [('JSON','SecuritiesCompanyCode','CompanyAbbreviation','Date'),('CSV','公司代號','公司簡稱','出表日期')]:
-                      if label not in raw: continue
-                      old={str(r.get(id_key,'')).strip() for r in raw[label] if master.ordinary(str(r.get(id_key,'')).strip(),str(r.get(name_key,'')).strip())}
-                      result[label.lower()+'_comparison']={'count':len(old),'dates':sorted({str(r.get(date_key,'')).strip() for r in raw[label]}),'intersection':len(old&ids),'new_only':sorted(ids-old),'old_only':sorted(old-ids)}
-              print('ISIN_PROBE',market,json.dumps(result,ensure_ascii=False,sort_keys=True))
-              codes=sorted(ids)
-              if market=='otc':
-                  # Full independent OTC census, not a retry of the prior 100-symbol sample.
-                  # Bound the diagnostic to ten requests, three in flight, no retry.
-                  batches=[codes[i:i+100] for i in range(0,len(codes),100)]
-                  if len(batches)>10: raise ValueError('MIS_PROBE_REQUEST_BUDGET')
-                  good=set(); usable=set(); trades=set(); counts=collections.Counter(); errors=[]; anomalies=[]
-                  with concurrent.futures.ThreadPoolExecutor(max_workers=3) as batch_pool:
-                      pending={batch_pool.submit(quote_batch,market,batch):i+1 for i,batch in enumerate(batches)}
-                      for future in concurrent.futures.as_completed(pending):
-                          try:
-                              g,c,u,t,an=future.result(); good.update(g); counts.update(c); usable.update(u); trades.update(t); anomalies.extend(dict(x,batch=pending[future]) for x in an)
-                          except Exception as exc: errors.append({'batch':pending[future],'error':str(exc)[:200]})
-                  qualified=len(usable)/len(codes)>=0.98 and not errors and not anomalies and not other_market
-                  print('MIS_FULL_OTC_PROBE',json.dumps({'requested':len(codes),'same_day':len(good),'positive_price_basis':len(usable),'actual_trade_price':len(trades),'date_distribution':dict(counts),'coverage':len(usable)/len(codes),'missing_or_wrong_date':sorted(ids-good),'errors':errors,'identity_anomalies':anomalies,'candidate_98pct_pass':qualified,'scope':'DIAGNOSTIC_ONLY'},sort_keys=True))
-              else:
-                  sample=codes[::max(1,len(codes)//100)][:100]
-                  good,counts,usable,trades,anomalies=quote_batch(market,sample)
-                  print('MIS_PROBE',market,json.dumps({'requested':len(sample),'same_day':len(good),'positive_price_basis':len(usable),'actual_trade_price':len(trades),'date_distribution':dict(counts),'missing_or_wrong_date':sorted(set(sample)-good),'identity_anomalies':anomalies,'scope':'SAMPLE_ONLY'},sort_keys=True))
-          with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-              jobs={m:pool.submit(probe_isin,m,mode,label) for m,mode,label in [('tse','2','上市'),('otc','4','上櫃')]}
-              for m,job in jobs.items():
-                  try: job.result()
-                  except Exception as exc: print('ISIN_MIS_PROBE_ERROR',m,type(exc).__name__,str(exc)[:200])
-          # Independent readback of the existing writer's published evidence.
-          failures = []
-          try:
-              import hashlib
-              url = 'https://raw.githubusercontent.com/keywayk09/taistock-mcp/market-data-relay/data/market-data/tpex-relay/'+day.isoformat()+'/company-master-v1.json'
-              published = json.loads(bounded_get(url))
-              computed = hashlib.sha256(published['payload'].encode()).hexdigest()
-              valid = master.valid(published,day)
-              print('PUBLISHED_MASTER',json.dumps({'date':published.get('source_date'),'rows':published.get('row_count'),'sha256':computed,'declared_sha256':published.get('sha256'),'valid':valid},sort_keys=True))
-              if not valid: failures.append('PUBLISHED_MASTER_INVALID')
-          except Exception as e:
-              print('PUBLISHED_MASTER_ERROR',type(e).__name__,str(e)[:200])
-              failures.append('PUBLISHED_MASTER_UNOBSERVABLE')
-          for endpoint in ('/health','/health/full-market'):
-              try:
-                  code, payload = fetch_bounded('https://taistock-mcp.keywayk09.workers.dev'+endpoint, 2_000_000, 22)
-                  body = json.loads(payload)
-                  print('LIVE_HEALTH',endpoint,code,json.dumps({'status':body.get('status'),'usable':body.get('usable'),'listed':body.get('listed'),'otc':body.get('otc'),'date_quality':body.get('date_quality')},ensure_ascii=False))
-                  valid = code == 200 and body.get('status') == 'ok'
-                  if endpoint == '/health/full-market':
-                      valid = valid and body.get('usable') is True and body.get('source_contract') == 'tw-full-market-source-contract/v1.0.0' and (body.get('listed') or {}).get('rows',0)>=400 and (body.get('otc') or {}).get('rows',0)>=250 and not (body.get('listed') or {}).get('errors') and not (body.get('otc') or {}).get('errors')
-                  if not valid: failures.append('LIVE_HEALTH_FAILED '+endpoint)
-              except Exception as e:
-                  print('LIVE_HEALTH_ERROR',endpoint,type(e).__name__,str(e)[:200])
-                  failures.append('LIVE_HEALTH_UNOBSERVABLE '+endpoint)
-          print('RECOVERY_GATE',json.dumps(failures))
-          if failures: raise SystemExit(1)
-          PY
+          node --experimental-strip-types tests/official-isin-mis.test.ts
+      - name: Verify both actual candidate market paths and record deployed baseline
+        run: node --experimental-strip-types scripts/diamond-official-isin-live-preflight.ts

@@ -289,7 +289,7 @@ export async function selectTwseOfficialSnapshot(
 }
 
 async function loadTwseOfficial(meta: Map<string, CompanyMeta>, beforeMis=async()=>{}): Promise<MarketSnapshot> {
-  const primary=await selectTwseOfficialSnapshot(await loadTwseOpenApi(meta),meta);
+  const primary=await selectTwseOfficialSnapshot(await loadTwseOpenApi(meta), meta);
   const now=Date.now(),date=taipeiSnapshotDate(now);
   const local=new Date(now+8*3600000),hour=local.getUTCHours();
   // MIS is not a substitute for a previous-session official daily table outside
