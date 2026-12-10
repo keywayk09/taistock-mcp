@@ -29,6 +29,34 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - name: Read deployed Worker published roster evidence (independent of quote eligibility)
+        run: |
+          node --experimental-strip-types --input-type=module <<'JS'
+          import assert from "node:assert/strict";
+          import {taipeiSnapshotDate} from "./src/v6/market-snapshot-date.ts";
+          import {ISIN_MINIMUM} from "./src/v6/official-isin-roster.ts";
+          const expected=taipeiSnapshotDate();
+          try{
+            const res=await fetch("https://taistock-mcp.keywayk09.workers.dev/health/market-roster",{redirect:"manual",signal:AbortSignal.timeout(12_000)});
+            const receipt=await res.json();
+            console.log("DEPLOYED_ROSTER_READBACK",JSON.stringify({http_status:res.status,...receipt}));
+            assert.equal(receipt.date,expected);
+            assert.equal(receipt.scope,"IDENTITY_METADATA_ONLY");
+            assert.equal(receipt.decision_eligible,false);
+            assert.equal(receipt.price_eligible,false);
+            assert.equal(receipt.markets.length,2);
+            assert.deepEqual(receipt.markets.map(x=>x.market),["tse","otc"]);
+            for(const market of receipt.markets){
+              if(market.ready){assert.equal(market.source,"VERIFIED_RELAY");assert.ok(market.rows>=ISIN_MINIMUM[market.market]);}
+              else{assert.equal(market.source,"UNAVAILABLE");assert.equal(market.rows,0);}
+            }
+            const ready=receipt.markets.every(m=>m.ready);
+            assert.equal(receipt.ready,ready);
+            assert.equal(res.status,ready?200:503);
+            assert.equal(receipt.status,ready?"READY":receipt.markets.some(m=>m.ready)?"PARTIAL":"UNAVAILABLE");
+            console.log("DEPLOYED_ROSTER_CONTRACT_PASS",JSON.stringify({ready,market_ready:receipt.markets.map(m=>({market:m.market,ready:m.ready,rows:m.rows,cache_status:m.cache_status})),cold_isolate_proven:false}));
+          }catch(e){console.log("DEPLOYED_ROSTER_CONTRACT_UNVERIFIED",String(e));process.exitCode=1;}
+          JS
       - name: Verify original writer and candidate branch fixtures
         run: |
           set -euo pipefail

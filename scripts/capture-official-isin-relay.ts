@@ -2,7 +2,7 @@ import {mkdir,readFile,writeFile,rename} from "node:fs/promises";
 import {join} from "node:path";
 import {pathToFileURL} from "node:url";
 import {execFile} from "node:child_process";
-import {loadOfficialIsin,createIsinRelayEnvelope,parseIsinRelayEnvelope,ISIN_ROOT,ISIN_MAX_BYTES,type IsinMarket} from "../src/v6/official-isin-mis.ts";
+import {loadOfficialIsin,createIsinRelayEnvelope,parseIsinRelayEnvelope,ISIN_ROOT,ISIN_MAX_BYTES,type IsinMarket} from "../src/v6/official-isin-roster.ts";
 import {taipeiSnapshotDate} from "../src/v6/market-snapshot-date.ts";
 
 // Hosted runner only. One request, same official URL, no redirects or retries.

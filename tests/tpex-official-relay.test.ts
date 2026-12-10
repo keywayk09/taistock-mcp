@@ -419,4 +419,5 @@ console.log("TPEx watchdog partial exact-date publication and monotonic retentio
   console.log("TPEx delayed relay completed-weekday resolver 11/11; independent master date and chip report date: PASS");
 }
 
+import "./official-isin-roster-release.test.ts";
 import "./official-isin-mis.test.ts";

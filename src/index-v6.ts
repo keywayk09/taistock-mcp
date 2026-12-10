@@ -150,6 +150,12 @@ const publicAppHandler = {
       });
     }
 
+    if (url.pathname === "/health/market-roster" && request.method === "GET") {
+      const {readPublishedRosterHealth}=await import("./v6/published-roster-health");
+      const result=await readPublishedRosterHealth();
+      return Response.json(result,{status:result.ready?200:503,headers:{"Cache-Control":"no-store"}});
+    }
+
     if (url.pathname === "/health/full-market" && request.method === "GET") {
       const { loadStableMarketUniverse, stableUniverseDateQuality, stableUniversePriceQuality, STABLE_MARKET_SOURCE_CONTRACT, STABLE_MARKET_TOOLS_VERSION } = await import("./v6/stable-market-tools");
       // Production smoke retries and concurrent health readers must share the
