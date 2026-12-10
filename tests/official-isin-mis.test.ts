@@ -129,3 +129,29 @@ assert.throws(()=>parseOfficialIsin(page(line("1234","TW0001234001","上市臺�
   assert.equal(recovered.rows.length,900);assert.deepEqual(recovered.errors,[]);
 }
 console.log("Observed Taiwan Innovation Board label and bounded MIS concurrency/transport/no broad retries: PASS");
+
+import {createHostedIsinFetcher} from "../scripts/capture-official-isin-relay.ts";
+import {ISIN_ROOT,ISIN_MAX_BYTES} from "../src/v6/official-isin-mis.ts";
+{
+  let calls=0;
+  const transport=createHostedIsinFetcher(async(args,timeout,maxBuffer)=>{
+    calls++;
+    assert.equal(args.at(-1),ISIN_ROOT+"4");
+    assert.equal(args[args.indexOf("--max-time")+1],"45");
+    assert.equal(args[args.indexOf("--connect-timeout")+1],"4");
+    assert.equal(args[args.indexOf("--max-filesize")+1],String(ISIN_MAX_BYTES));
+    assert.equal(timeout,47000);
+    assert.equal(maxBuffer,ISIN_MAX_BYTES+1024);
+    assert.ok(!args.includes("--location")&&!args.includes("--retry"));
+    return new TextEncoder().encode(page(a+b)+"\n200");
+  });
+  assert.equal(await (await transport(ISIN_ROOT+"4")).text(),page(a+b));
+  assert.equal(calls,1);
+  await assert.rejects(transport("https://example.com/"),/ENDPOINT/);
+  assert.equal(calls,1);
+  for(const [raw,reason] of [["blocked\n302",/HTTP_302/],["partial",/TRAILER/],["\n200",/TRAILER/]] as const){
+    await assert.rejects(createHostedIsinFetcher(async()=>new TextEncoder().encode(raw))(ISIN_ROOT+"4"),reason);
+  }
+  await assert.rejects(createHostedIsinFetcher(async()=>{throw Error("ISIN_CURL_TRANSFER_FAILED:28")})(ISIN_ROOT+"4"),/TRANSFER_FAILED/);
+}
+console.log("Hosted ISIN bounded curl transport, no redirect/retry, exact HTTP trailer: PASS");

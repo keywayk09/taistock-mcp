@@ -1,8 +1,38 @@
 import {mkdir,readFile,writeFile,rename} from "node:fs/promises";
 import {join} from "node:path";
 import {pathToFileURL} from "node:url";
-import {loadOfficialIsin,createIsinRelayEnvelope,parseIsinRelayEnvelope,type IsinMarket} from "../src/v6/official-isin-mis.ts";
+import {execFile} from "node:child_process";
+import {loadOfficialIsin,createIsinRelayEnvelope,parseIsinRelayEnvelope,ISIN_ROOT,ISIN_MAX_BYTES,type IsinMarket} from "../src/v6/official-isin-mis.ts";
 import {taipeiSnapshotDate} from "../src/v6/market-snapshot-date.ts";
+
+// Hosted runner only. One request, same official URL, no redirects or retries.
+// An incomplete body must never become a verified relay envelope.
+export type IsinCurlRun=(args:string[],timeout:number,maxBuffer:number)=>Promise<Uint8Array>;
+const runCurl:IsinCurlRun=(args,timeout,maxBuffer)=>new Promise((resolve,reject)=>{
+  execFile("curl",args,{encoding:"buffer",timeout,maxBuffer},(error,stdout)=>{
+    if(error){reject(Error("ISIN_CURL_TRANSFER_FAILED:"+String(error.code??error.name)));return;}
+    resolve(Uint8Array.from(stdout));
+  });
+});
+export function createHostedIsinFetcher(run:IsinCurlRun=runCurl):typeof fetch {
+  return async(input)=>{
+    const url=String(input);
+    if(url!==ISIN_ROOT+"2"&&url!==ISIN_ROOT+"4")throw Error("ISIN_CURL_ENDPOINT");
+    const args=["--silent","--show-error","--connect-timeout","4","--max-time","45",
+      "--max-filesize",String(ISIN_MAX_BYTES),"--proto","=https","--compressed",
+      "--user-agent","taistock-mcp-stable-market/1.0","--header","Accept: text/html",
+      "--header","Accept-Language: zh-TW,zh;q=0.9","--write-out","\\n%{http_code}",url];
+    const raw=await run(args,47_000,ISIN_MAX_BYTES+1024);
+    const end=raw.length-4;
+    const statusText=new TextDecoder().decode(raw.subarray(end+1));
+    if(end<1||raw[end]!==10||!/^[1-5]\d{2}$/.test(statusText))throw Error("ISIN_CURL_HTTP_TRAILER");
+    const status=Number(statusText);
+    if(status!==200)throw Error("ISIN_HTTP_"+status);
+    if(end>ISIN_MAX_BYTES)throw Error("ISIN_BODY_LIMIT");
+    return new Response(Uint8Array.from(raw.subarray(0,end)),{status:200,headers:{"Content-Type":"text/html"}});
+  };
+}
+const hostedFetcher=createHostedIsinFetcher();
 
 // Same implementation in the sole scheduled publisher and read-only CI staging.
 // This function writes only under the caller's root, never pushes or dispatches.
@@ -14,7 +44,7 @@ export async function captureIsinRoster(root:string,market:IsinMarket,date:strin
     console.log("ISIN_RELAY_RETAINED",market,date,old.rows.length);
     return old;
   }catch{}
-  const roster=await origin(market,date,fetch,45_000);
+  const roster=await origin(market,date,hostedFetcher,45_000);
   const envelope=await createIsinRelayEnvelope(roster,undefined,now());
   await parseIsinRelayEnvelope(envelope,market,date,undefined,now());
   await mkdir(out,{recursive:true});
