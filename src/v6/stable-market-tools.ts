@@ -353,8 +353,8 @@ async function loadTpexMopsMis(universe: CompanyMeta[]): Promise<MarketSnapshot>
     if (universe.length < MIN_COVERAGE.TPEx) throw new Error(`MOPSFIN TPEx ordinary-stock universe only ${universe.length}`);
     const meta = new Map(universe.map((item) => [item.symbol, item]));
     const batches = chunked(universe.map((item) => item.symbol), MIS_BATCH_SIZE);
-    const {results,recovered}=await loadMisBatchesWithRecovery<Obj>(batches,MIS_MAX_CONCURRENCY,fetchMisOtcBatch);
-    const raw: Obj[] = [];
+    const {results,recovered,partialRows}=await loadMisBatchesWithRecovery<Obj>(batches,MIS_MAX_CONCURRENCY,fetchMisOtcBatch);
+    const raw: Obj[] = [...partialRows];
     const errors: string[] = [];
     results.forEach((result, index) => {
       if (result.status === "fulfilled") raw.push(...result.value);

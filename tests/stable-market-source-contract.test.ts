@@ -295,6 +295,56 @@ import {loadMisBatchesWithRecovery,MIS_FIRST_TIMEOUT_MS,MIS_RETRY_TIMEOUT_MS} fr
 }
 console.log("MIS targeted failed-batch recovery, concurrency bound and broad outage fail-closed: PASS");
 
+{
+  // Replay the observed 5/9 transient failures, with 395 initially valid rows.
+  // Fixture only: no claim of live source recovery.
+  const batches=Array.from({length:9},(_,i)=>Array.from({length:100},(_,j)=>String(1000+100*i+j)));
+  const failed=new Set(["1000","1200","1400","1500","1800"]);
+  let calls=0,splitCalls=0,splitActive=0,splitPeak=0;
+  const recovered=await loadMisBatchesWithRecovery(batches,5,async(symbols,timeout)=>{
+    calls++;
+    if(symbols.length===100){
+      if(failed.has(symbols[0]))throw new DOMException("initial timeout","TimeoutError");
+      return symbols[0]==="1100"?symbols.slice(0,95):symbols;
+    }
+    assert.equal(symbols.length,50);assert.equal(timeout,4_000);
+    assert.ok(failed.has(String(Math.floor(Number(symbols[0])/100)*100)));
+    splitCalls++;splitActive++;splitPeak=Math.max(splitPeak,splitActive);
+    await Promise.resolve();splitActive--;
+    return symbols;
+  });
+  const rows=recovered.results.flatMap(r=>r.status==="fulfilled"?r.value:[]);
+  assert.equal(calls,19);assert.equal(splitCalls,10);assert.equal(splitPeak,3);
+  assert.equal(rows.length,895);assert.equal(new Set(rows).size,895);
+  assert.equal(recovered.recovered.length,5);assert.equal(recovered.partialRows.length,0);
+  const partial=await loadMisBatchesWithRecovery(batches,5,async symbols=>{
+    if(symbols.length===100&&failed.has(symbols[0]))throw new DOMException("initial timeout","TimeoutError");
+    if(symbols[0]==="1050")throw new DOMException("split timeout","TimeoutError");
+    return symbols;
+  });
+  assert.equal(partial.results[0].status,"rejected");
+  assert.equal(partial.partialRows.length,50);
+  assert.equal(partial.recovered.length,4);
+  assert.equal(partial.results.flatMap(r=>r.status==="fulfilled"?r.value:[]).length+partial.partialRows.length,850);
+  let semanticCalls=0;
+  const mixed=await loadMisBatchesWithRecovery(batches,5,async symbols=>{
+    if(symbols[0]==="1000"){semanticCalls++;throw Error("TWSE MIS OTC returned invalid JSON");}
+    if(symbols.length===100&&failed.has(symbols[0]))throw new DOMException("initial timeout","TimeoutError");
+    return symbols;
+  });
+  assert.equal(semanticCalls,1);assert.equal(mixed.results[0].status,"rejected");
+  assert.equal(mixed.recovered.length,4);
+  let broadCalls=0;
+  const broad=await loadMisBatchesWithRecovery(batches,5,async symbols=>{
+    broadCalls++;if(Number(symbols[0])<1600)throw new DOMException("broad outage","TimeoutError");
+    return symbols;
+  });
+  assert.equal(broadCalls,9);assert.equal(broad.recovered.length,0);
+}
+assert.match(stable,/const raw: Obj\[\] = \[\.\.\.partialRows\]/);
+console.log("MIS five-failure split recovery, partial preservation and bounded outage: PASS");
+
+
 import {parseTpexMasterRelay,loadTpexCompanyMasterRelay,TPEX_COMPANY_MASTER_JSON} from "../src/v6/tpex-company-master-recovery.ts";
 {
  const day="2026-12-07";
