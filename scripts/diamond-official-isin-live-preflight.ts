@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
-import {mkdtemp,rm} from "node:fs/promises";
+import {execFile} from "node:child_process";
+import {mkdtemp,rm,readFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {captureIsinRoster} from "./capture-official-isin-relay.ts";
 import {loadOfficialIsinSnapshot,loadIsinRelay,ISIN_MINIMUM,type IsinMarket} from "../src/v6/official-isin-mis.ts";
+import {loadTpexCompanyMasterRelay,parseTpexMasterRelay,type TpexCompanyMeta} from "../src/v6/tpex-company-master-recovery.ts";
 import {inspectMarketPriceQuality,isOrdinaryStock,rankingRows} from "../src/v6/mis-price-identity.ts";
 import type {StableSnapshotRow,MarketSnapshot} from "../src/v6/stable-market-tools.ts";
 import {inspectMarketSnapshotDate,taipeiSnapshotDate,normalizeSnapshotDate} from "../src/v6/market-snapshot-date.ts";
@@ -95,6 +97,65 @@ const date=taipeiSnapshotDate();
      return {status:"OBSERVED",rows,date,url:String(url),bytes:size,sha256:createHash("sha256").update(bytes).digest("hex"),elapsed_ms:Date.now()-start} as const;
    }catch(e){return {status:"UNOBSERVABLE",url:String(url),error:String(e),elapsed_ms:Date.now()-start} as const;}
  }
+
+ // After-close research can use the EXISTING double-source TPEx master
+ // envelope, verified with the production reader. It is not an ISIN roster.
+ // No previous-date reuse, no denominator derived from the quote table.
+ type DailyRosterSource="ISIN_OBSERVED"|"TPEX_DUAL_SOURCE_PUBLISHED"|"TPEX_DUAL_SOURCE_LOCAL_READBACK";
+ async function resolveAfterCloseRoster(existing:ReadonlyMap<string,TpexCompanyMeta>,expected:string,
+   published:(d:string)=>Promise<TpexCompanyMeta[]>,local:(d:string)=>Promise<TpexCompanyMeta[]>,
+   today=()=>taipeiSnapshotDate(),minimum:number=ISIN_MINIMUM.otc){
+   const verify=(rows:readonly TpexCompanyMeta[])=>{
+     if(today()!==expected||rows.length<minimum||rows.length>1500)throw Error("DAILY_ROSTER_DATE_OR_COVERAGE");
+     const ids=new Set<string>();
+     for(const r of rows){
+       if(!r.name||!isOrdinaryStock(r.symbol,r.name)||ids.has(r.symbol))throw Error("DAILY_ROSTER_IDENTITY");
+       ids.add(r.symbol);
+     }
+     return [...rows];
+   };
+   if(existing.size)return {source:"ISIN_OBSERVED" as DailyRosterSource,rows:verify([...existing.values()]),diagnostics:[] as string[]};
+   const diagnostics:string[]=[];
+   try{return {source:"TPEX_DUAL_SOURCE_PUBLISHED" as DailyRosterSource,rows:verify(await published(expected)),diagnostics};}
+   catch(e){diagnostics.push("PUBLISHED:"+String(e));}
+   if(today()!==expected)throw Error("DAILY_ROSTER_DATE_ROLLOVER");
+   try{return {source:"TPEX_DUAL_SOURCE_LOCAL_READBACK" as DailyRosterSource,rows:verify(await local(expected)),diagnostics};}
+   catch(e){throw Error(diagnostics.join("; ")+"; LOCAL:"+String(e));}
+ }
+ async function captureDualSourceForResearch(root:string,expected:string){
+   // Same writer and exact-date argument as existing CLI. A warning/exit 0
+   // is NOT a receipt: read back and verify exact bytes with the actual reader.
+   await new Promise<void>((resolve,reject)=>execFile("python3",["scripts/capture-tpex-company-master-relay.py",root,expected],{timeout:37_000,maxBuffer:64_000},(err,stdout,stderr)=>{
+     if(stdout)console.log("DAILY_ROSTER_WRITER",stdout.trim());
+     if(err){reject(Error("DAILY_ROSTER_WRITER_FAILED:"+String(err.code??err.name)));return;}
+     if(stderr)console.log("DAILY_ROSTER_WRITER_DIAGNOSTIC",stderr.trim().slice(0,1000));
+     resolve();
+   }));
+   const payload=JSON.parse(await readFile(join(root,expected,"company-master-v1.json"),"utf8"));
+   return parseTpexMasterRelay(payload,expected);
+ }
+ {
+   const sample=[{symbol:"5347",name:"世界",sector:"24"},{symbol:"6488",name:"環球晶",sector:"24"}];
+   const forbidden=async()=>{throw Error("unexpected network call")};
+   const observed=await resolveAfterCloseRoster(new Map(sample.map(r=>[r.symbol,r])),"2026-12-10",forbidden,forbidden,()=>"2026-12-10",2);
+   assert.equal(observed.source,"ISIN_OBSERVED");
+   const published=await resolveAfterCloseRoster(new Map(),"2026-12-10",async()=>sample,forbidden,()=>"2026-12-10",2);
+   assert.equal(published.source,"TPEX_DUAL_SOURCE_PUBLISHED");
+   const local=await resolveAfterCloseRoster(new Map(),"2026-12-10",async()=>{throw Error("404")},async()=>sample,()=>"2026-12-10",2);
+   assert.equal(local.source,"TPEX_DUAL_SOURCE_LOCAL_READBACK");
+   assert.match(local.diagnostics[0],/404/);
+   await assert.rejects(resolveAfterCloseRoster(new Map(),"2026-12-10",async()=>[sample[0],sample[0]],async()=>sample.slice(0,1),()=>"2026-12-10",2),/IDENTITY.*COVERAGE/);
+   await assert.rejects(resolveAfterCloseRoster(new Map(),"2026-12-10",async()=>sample,forbidden,()=>"2026-12-11",2),/ROLLOVER/);
+   const raw=Array.from({length:881},(_,i)=>({Date:"1151210",SecuritiesCompanyCode:String(1000+i),CompanyAbbreviation:"測試",SecuritiesIndustryCode:"24"}));
+   const bytes=JSON.stringify(raw);
+   const envelope={schema:"TPEX_COMPANY_MASTER_RELAY_V1",source_owner:"TPEx",source_date:"2026-12-10",endpoint:"https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap03_O",row_count:881,csv_count:881,intersection_count:881,payload:bytes,sha256:createHash("sha256").update(bytes).digest("hex")};
+   assert.equal((await parseTpexMasterRelay(envelope,"2026-12-10")).length,881);
+   await assert.rejects(parseTpexMasterRelay({...envelope,intersection_count:880},"2026-12-10"),/COUNT/);
+   await assert.rejects(parseTpexMasterRelay({...envelope,sha256:"0".repeat(64)},"2026-12-10"),/SHA/);
+   await assert.rejects(parseTpexMasterRelay(envelope,"2026-12-11"),/IDENTITY/);
+   console.log("Independent daily roster dual-source readback, SHA, exact date, duplicate and fallback gates PASS");
+ }
+
  const dailyEvidence=probeTpexDaily(date);
  
 const failures:string[]=[];
@@ -133,6 +194,17 @@ for(let i=0;i<candidates.length;i++){
 const evidence=await dailyEvidence;
  if(evidence.status==="OBSERVED"){
    const {rows,...receipt}=evidence;
+   let rosterSource:DailyRosterSource|null=null;
+   try{
+     const resolved=await resolveAfterCloseRoster(observedOtcRoster,date,loadTpexCompanyMasterRelay,d=>captureDualSourceForResearch(stage,d));
+     observedOtcRoster.clear();
+     for(const row of resolved.rows)observedOtcRoster.set(row.symbol,row);
+     rosterSource=resolved.source;
+     console.log("DAILY_ROSTER_EVIDENCE",JSON.stringify({date,source:resolved.source,count:resolved.rows.length,diagnostics:resolved.diagnostics,production_write:false}));
+   }catch(e){
+     observedOtcRoster.clear();
+     console.log("DAILY_ROSTER_UNOBSERVABLE",String(e));
+   }
    const all=[...rows.values()];
    const matched=all.filter(r=>observedOtcRoster.has(r.symbol));
    const unexpected=all.filter(r=>!observedOtcRoster.has(r.symbol)).map(r=>r.symbol);
@@ -141,10 +213,10 @@ const evidence=await dailyEvidence;
    const snapshot:MarketSnapshot={market:"TPEx",provider:"TPEX_OFFICIAL_DAILY_RESEARCH",rows:matched.map(r=>({...r.row,sector:observedOtcRoster.get(r.symbol)!.sector})),raw_count:all.length,normalized_count:matched.length,expected_roster_count:observedOtcRoster.size,errors:[]};
    const quality=inspectMarketPriceQuality(snapshot.rows,0.98,observedOtcRoster.size);
    const dateQuality=inspectMarketSnapshotDate(snapshot.rows,date);
-   const candidateReady=observedOtcRoster.size>=ISIN_MINIMUM.otc&&matched.length/observedOtcRoster.size>=0.98&&unexpected.length===0&&quality.price_eligible&&quality.volume_eligible&&dateQuality.current_date_eligible;
+   const candidateReady=rosterSource!==null&&observedOtcRoster.size>=ISIN_MINIMUM.otc&&matched.length/observedOtcRoster.size>=0.98&&unexpected.length===0&&quality.price_eligible&&quality.volume_eligible&&dateQuality.current_date_eligible;
    const ranks=Object.fromEntries((["gainers","losers","volume","value"] as const).map(metric=>[metric,rankingRows(snapshot.rows,metric,3)]));
-   console.log("CANDIDATE_TPEX_DAILY_FULL_SNAPSHOT",JSON.stringify({date,source:snapshot.provider,candidate_ready:candidateReady,missing,unexpected:observedOtcRoster.size?unexpected:null,price_quality:quality,date_quality:dateQuality,ranks,production_eligible:false}));
-   console.log("CANDIDATE_TPEX_DAILY_EVIDENCE",JSON.stringify({...receipt,scope:"AFTER_CLOSE_ROUND_LOT_RESEARCH_ONLY",all:count(all),independent_roster_count:observedOtcRoster.size||null,matched:observedOtcRoster.size?count(matched):null,identity_ratio:observedOtcRoster.size?matched.length/observedOtcRoster.size:null,price_ratio:observedOtcRoster.size?matched.filter(r=>r.classification!=="UNKNOWN").length/observedOtcRoster.size:null,volume_ratio:observedOtcRoster.size?matched.filter(r=>r.volume!==null).length/observedOtcRoster.size:null,production_eligible:false}));
+   console.log("CANDIDATE_TPEX_DAILY_FULL_SNAPSHOT",JSON.stringify({date,source:snapshot.provider,roster_source:rosterSource,candidate_ready:candidateReady,missing,unexpected:observedOtcRoster.size?unexpected:null,price_quality:quality,date_quality:dateQuality,ranks,production_eligible:false}));
+   console.log("CANDIDATE_TPEX_DAILY_EVIDENCE",JSON.stringify({...receipt,scope:"AFTER_CLOSE_ROUND_LOT_RESEARCH_ONLY",roster_source:rosterSource,all:count(all),independent_roster_count:observedOtcRoster.size||null,matched:observedOtcRoster.size?count(matched):null,identity_ratio:observedOtcRoster.size?matched.length/observedOtcRoster.size:null,price_ratio:observedOtcRoster.size?matched.filter(r=>r.classification!=="UNKNOWN").length/observedOtcRoster.size:null,volume_ratio:observedOtcRoster.size?matched.filter(r=>r.volume!==null).length/observedOtcRoster.size:null,production_eligible:false}));
  }else console.log("CANDIDATE_TPEX_DAILY_EVIDENCE",JSON.stringify(evidence));
  
 // Independently record the deployed version's baseline. It is not evidence
