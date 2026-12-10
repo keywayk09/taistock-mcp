@@ -9,6 +9,8 @@ on:
   schedule:
     # Asia/Taipei: early institutional checks plus late margin/SBL recovery.
     # 17:15 / 18:15 / 20:15 / 21:15 / 21:45 / 22:15 / 22:45 / 23:15 / 23:45.
+    # 08:15 / 10:15 / 12:15 Taipei: roster only, no chip requests.
+    - cron: '15 0,2,4 * * 1-5'
     - cron: '15 9 * * 1-5'
     - cron: '15 10 * * 1-5'
     - cron: '15 12 * * 1-5'
@@ -25,6 +27,7 @@ concurrency:
 
 jobs:
   capture:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -32,18 +35,43 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Select roster recovery or completed chip session
+        id: mode
+        shell: bash
+        env:
+          RELAY_EVENT: ${{ github.event_name }}
+          RELAY_SCHEDULE: ${{ github.event.schedule }}
+        run: |
+          set -euo pipefail
+          hour="$(TZ=Asia/Taipei date +%H)"
+          weekday="$(TZ=Asia/Taipei date +%u)"
+          roster_only=false
+          if [ "$RELAY_EVENT" = schedule ] && [ "$RELAY_SCHEDULE" = '15 0,2,4 * * 1-5' ]; then
+            roster_only=true
+          elif [ "$RELAY_EVENT" != schedule ] && [ "$weekday" -le 5 ] && [ "$((10#$hour))" -lt 17 ]; then
+            roster_only=true
+          fi
+          if [ "$roster_only" = true ] && [ "$weekday" -gt 5 ]; then
+            echo 'ROSTER_RECOVERY_WEEKEND_SKIP' >&2
+            exit 1
+          fi
+          echo "roster_only=$roster_only" >> "$GITHUB_OUTPUT"
+          echo "RELAY_MODE roster_only=$roster_only"
+
       - name: Load existing monotonic relay cache
         shell: bash
         run: |
           set -euo pipefail
           rm -rf /tmp/tpex-relay-build
           mkdir -p /tmp/tpex-relay-build/data/market-data/tpex-relay
-          git fetch origin market-data-relay:refs/remotes/origin/market-data-relay || true
-          if git show-ref --verify --quiet refs/remotes/origin/market-data-relay; then
-            git archive refs/remotes/origin/market-data-relay data/market-data/tpex-relay | tar -x -C /tmp/tpex-relay-build
-          fi
+          # The established relay is authoritative. A failed fetch is not an empty history.
+          git fetch origin refs/heads/market-data-relay:refs/remotes/origin/market-data-relay
+          base="$(git rev-parse refs/remotes/origin/market-data-relay)"
+          git archive "$base" data/market-data/tpex-relay | tar -x -C /tmp/tpex-relay-build
+          echo "TPEX_RELAY_BASE_SHA=$base" >> "$GITHUB_ENV"
 
       - name: Capture exact-date official TPEx datasets
+        if: steps.mode.outputs.roster_only != 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -412,32 +440,62 @@ jobs:
       - name: Capture verified same-date company master envelope
         shell: bash
         run: |
-          python3 scripts/capture-tpex-company-master-relay.py /tmp/tpex-relay-build/data/market-data/tpex-relay "$TPEX_RELAY_TRADE_DATE"
+          # Company metadata publication date is independent of the completed chip session.
+          # Do not pass TPEX_RELAY_TRADE_DATE; the writer validates both official sources.
+          python3 scripts/capture-tpex-company-master-relay.py /tmp/tpex-relay-build/data/market-data/tpex-relay
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Capture compact exact-date ISIN rosters in existing relay
+        shell: bash
+        run: |
+          node --experimental-strip-types scripts/capture-official-isin-relay.ts /tmp/tpex-relay-build/data/market-data/tpex-relay
+
+      - name: Verify staged current-day ISIN roster receipts
+        id: roster
+        continue-on-error: true
+        shell: bash
+        run: |
+          node --experimental-strip-types scripts/capture-official-isin-relay.ts /tmp/tpex-relay-build/data/market-data/tpex-relay --verify-only
 
       - name: Publish relay cache branch
+        id: publish
         shell: bash
         run: |
           set -euo pipefail
           git config user.name 'tpex-official-relay-bot'
           git config user.email 'actions@users.noreply.github.com'
-          git fetch origin market-data-relay:refs/remotes/origin/market-data-relay || true
-          if git show-ref --verify --quiet refs/remotes/origin/market-data-relay; then
-            git checkout -B market-data-relay refs/remotes/origin/market-data-relay
-          else
-            git checkout --orphan market-data-relay
-            git rm -rf . || true
+          git fetch origin refs/heads/market-data-relay:refs/remotes/origin/market-data-relay
+          remote="$(git rev-parse refs/remotes/origin/market-data-relay)"
+          if [ "$remote" != "${TPEX_RELAY_BASE_SHA:?missing verified relay base}" ]; then
+            echo 'RELAY_BASE_CHANGED: refuse stale staging publication' >&2
+            exit 1
           fi
+          git checkout -B market-data-relay "$remote"
           mkdir -p data/market-data/tpex-relay
           cp -a /tmp/tpex-relay-build/data/market-data/tpex-relay/. data/market-data/tpex-relay/
           git add data/market-data/tpex-relay
           if git diff --cached --quiet; then
             echo 'Relay cache unchanged.'
-            exit 0
+          else
+            git commit -m "market-data: refresh exact-date TPEx official relay cache"
+            git push origin HEAD:refs/heads/market-data-relay
           fi
-          git commit -m "market-data: refresh exact-date TPEx official relay cache"
-          git push origin HEAD:refs/heads/market-data-relay
+          expected="$(git rev-parse HEAD)"
+          # No retry or force push after an uncertain publication. Read the remote ref.
+          git fetch origin refs/heads/market-data-relay:refs/remotes/origin/market-data-relay
+          observed="$(git rev-parse refs/remotes/origin/market-data-relay)"
+          if [ "$expected" != "$observed" ]; then
+            echo 'RELAY_PUBLICATION_UNVERIFIED' >&2
+            exit 1
+          fi
+          git diff --exit-code "$observed" -- data/market-data/tpex-relay
+          echo "RELAY_GIT_READBACK_VERIFIED base=$remote commit=$observed"
 
       - name: Enforce report-critical TPEx datasets after publishing
+        if: steps.mode.outputs.roster_only != 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -462,3 +520,18 @@ jobs:
               raise SystemExit(1)
           print('TPEx report-critical exact-date READY: ' + day.isoformat() + ' ' + ', '.join(required))
           PY
+
+      - name: Enforce independent roster recovery after publication
+        if: always() && steps.publish.outcome == 'success'
+        shell: bash
+        env:
+          ROSTER_OUTCOME: ${{ steps.roster.outcome }}
+          ROSTER_ONLY: ${{ steps.mode.outputs.roster_only }}
+        run: |
+          set -euo pipefail
+          if [ "$ROSTER_OUTCOME" = success ]; then
+            echo 'ROSTER_PUBLICATION_READBACK_READY identity_metadata_only=true decision_eligible=false'
+          else
+            echo 'ROSTER_PUBLICATION_PARTIAL_OR_UNAVAILABLE; retain verified individual files; next existing schedule can recover'
+            if [ "$ROSTER_ONLY" = true ]; then exit 1; fi
+          fi

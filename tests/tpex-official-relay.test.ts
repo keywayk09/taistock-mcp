@@ -70,6 +70,78 @@ assert.match(dailyRelay, /22:45/);
 assert.match(dailyRelay, /group: tpex-official-relay-v2/);
 assert.doesNotMatch(dailyRelay, /grouped\.setdefault\(item\[0\]/);
 assertPythonCompiles("Daily relay", dailyRelay);
+assert.match(dailyRelay, /if: github\.ref == 'refs\/heads\/main'/);
+assert.match(dailyRelay, /TPEX_RELAY_BASE_SHA=\$base/);
+assert.match(dailyRelay, /RELAY_BASE_CHANGED/);
+assert.match(dailyRelay, /RELAY_PUBLICATION_UNVERIFIED/);
+assert.match(dailyRelay, /RELAY_GIT_READBACK_VERIFIED/);
+assert.match(dailyRelay, /cron: '15 0,2,4 \* \* 1-5'/);
+assert.match(dailyRelay, /Capture exact-date official TPEx datasets\n\s+if: steps.mode.outputs.roster_only != 'true'/);
+assert.match(dailyRelay, /Enforce report-critical TPEx datasets after publishing\n\s+if: steps.mode.outputs.roster_only != 'true'/);
+assert.match(dailyRelay, /ROSTER_PUBLICATION_READBACK_READY identity_metadata_only=true decision_eligible=false/);
+assert.match(dailyRelay, /if: always\(\) && steps.publish.outcome == 'success'/);
+// Exercise exact mode-selection shell with a fake date command, no network.
+{
+  const mode=dailyRelay.match(/- name: Select roster recovery or completed chip session[\s\S]*?run: \|\n([\s\S]*?)\n\s+- name: Load existing monotonic relay cache/);
+  assert.ok(mode);
+  const shell=mode[1].split("\n").map(l=>l.replace(/^ {10}/,"")).join("\n");
+  const tmp=fs.mkdtempSync(path.join(process.env.RUNNER_TEMP||"/tmp","relay-mode-"));
+  try{
+    const output=path.join(tmp,"output");
+    for(const [event,schedule,hour,day,expected] of [
+      ["schedule","15 0,2,4 * * 1-5","08","4","true"],
+      ["schedule","15 0,2,4 * * 1-5","12","4","true"],
+      ["schedule","15 9 * * 1-5","17","4","false"],
+      ["schedule","15 9 * * 1-5","08","4","false"],
+      ["push","","16","4","true"],
+      ["workflow_dispatch","","18","4","false"],
+      ["schedule","15 0,2,4 * * 1-5","08","6","reject"]
+    ]){
+      fs.writeFileSync(output,"");
+      const r=spawnSync("bash",["-c",'date(){ if [ "$1" = "+%H" ]; then echo "$FIXTURE_HOUR"; else echo "$FIXTURE_DAY"; fi; }\n'+shell],{encoding:"utf8",env:{...process.env,GITHUB_OUTPUT:output,RELAY_EVENT:event,RELAY_SCHEDULE:schedule,FIXTURE_HOUR:hour,FIXTURE_DAY:day}});
+      if(expected==="reject"){assert.notEqual(r.status,0);assert.equal(fs.readFileSync(output,"utf8"),"");}
+      else{assert.equal(r.status,0,r.stderr);assert.equal(fs.readFileSync(output,"utf8").trim(),"roster_only="+expected);}
+    }
+    console.log("Existing writer roster-only schedule and completed-chip isolation: PASS");
+  }finally{fs.rmSync(tmp,{recursive:true,force:true});}
+}
+// Execute the actual workflow publication shell against an isolated local Git remote.
+{
+  const sandbox = fs.mkdtempSync(path.join(process.env.RUNNER_TEMP || "/tmp", "relay-publish-fixture-"));
+  const origin = path.join(sandbox, "origin.git"), work = path.join(sandbox, "work"), stage = path.join(sandbox, "stage");
+  const rel = "data/market-data/tpex-relay";
+  function git(args: string[], cwd = sandbox) {
+    const r = spawnSync("git", args, {cwd, encoding:"utf8"});
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout.trim();
+  }
+  try {
+    git(["init","--bare",origin]);
+    git(["init","-b","market-data-relay",work]);
+    git(["config","user.name","fixture"],work); git(["config","user.email","fixture@example.invalid"],work);
+    fs.mkdirSync(path.join(work,rel),{recursive:true});
+    fs.writeFileSync(path.join(work,rel,"old.json"),"old\n");
+    git(["add","."],work); git(["commit","-m","seed"],work);
+    git(["remote","add","origin",origin],work); git(["push","-u","origin","market-data-relay"],work);
+    const base=git(["rev-parse","HEAD"],work);
+    fs.mkdirSync(path.join(stage,rel),{recursive:true});
+    fs.writeFileSync(path.join(stage,rel,"old.json"),"old\n");
+    fs.writeFileSync(path.join(stage,rel,"new.json"),"new\n");
+    const block=dailyRelay.match(/- name: Publish relay cache branch\n\s+id: publish\n\s+shell: bash\n\s+run: \|\n([\s\S]*?)\n\s+- name: Enforce report-critical/);
+    assert.ok(block);
+    const shell=block[1].split("\n").map(l=>l.replace(/^ {10}/,"")).join("\n").replaceAll("/tmp/tpex-relay-build",stage);
+    const run=(expected:string)=>spawnSync("bash",["-c",shell],{cwd:work,encoding:"utf8",env:{...process.env,TPEX_RELAY_BASE_SHA:expected}});
+    const first=run(base); assert.equal(first.status,0,first.stderr); assert.match(first.stdout,/RELAY_GIT_READBACK_VERIFIED/);
+    const tip=git(["rev-parse","HEAD"],work); assert.notEqual(tip,base);
+    assert.equal(git(["--git-dir",origin,"show",tip+":"+rel+"/new.json"]),"new");
+    const noop=run(tip); assert.equal(noop.status,0,noop.stderr); assert.match(noop.stdout,/RELAY_GIT_READBACK_VERIFIED/);
+    assert.equal(git(["rev-parse","HEAD"],work),tip);
+    const stale=run(base); assert.notEqual(stale.status,0); assert.match(stale.stderr,/RELAY_BASE_CHANGED/);
+    assert.equal(git(["--git-dir",origin,"rev-parse","refs/heads/market-data-relay"]),tip);
+    console.log("Relay publication actual shell: push/readback, no-op readback and stale-base rejection PASS");
+  } finally {fs.rmSync(sandbox,{recursive:true,force:true});}
+}
+
 
 // Cloudflare recovery must not rely only on the retired legacy PHP SBL endpoint.
 // The recovery order is direct OpenAPI -> immutable relay -> modern exact-date official JSON
@@ -339,8 +411,12 @@ console.log("TPEx watchdog partial exact-date publication and monotonic retentio
   assert.equal(result.status,0,result.stderr);
   assert.match(result.stdout,/11\/11 PASS/);
   assert.match(dailyRelay,/TPEX_RELAY_TRADE_DATE=' \+ trade_date/);
-  assert.match(dailyRelay,/capture-tpex-company-master-relay\.py .*"\$TPEX_RELAY_TRADE_DATE"/);
+  assert.doesNotMatch(dailyRelay,/capture-tpex-company-master-relay\.py .*"\$TPEX_RELAY_TRADE_DATE"/);
+  assert.match(dailyRelay,/python3 scripts\/capture-tpex-company-master-relay\.py \/tmp\/tpex-relay-build\/data\/market-data\/tpex-relay\s*\n/);
+  assert.match(read("scripts/capture-tpex-company-master-relay.py"),/day = master_publication_day\(\)/);
   assert.match(dailyRelay,/day = dt\.date\.fromisoformat\(os\.environ\['TPEX_RELAY_TRADE_DATE'\]\)/);
   assert.match(read("scripts/capture-tpex-company-master-relay.py"),/day = dt\.date\.fromisoformat\(sys\.argv\[2\]\)/);
-  console.log("TPEx delayed relay completed-weekday resolver 11/11 and single-date propagation: PASS");
+  console.log("TPEx delayed relay completed-weekday resolver 11/11; independent master date and chip report date: PASS");
 }
+
+import "./official-isin-roster-release.test.ts";
