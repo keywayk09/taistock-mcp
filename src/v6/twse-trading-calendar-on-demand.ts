@@ -154,15 +154,18 @@ export async function resolveTwseTradingWindowStart(input: {
 
   let cursor = input.as_of;
   let seen = 0;
+  const tradingDates: string[] = [];
   for (let guard = 0; guard < 800; guard += 1) {
     if (await isTradingDay(cursor)) {
       seen += 1;
+      tradingDates.push(cursor);
       if (seen === input.trading_days) {
         return {
           version: TWSE_TRADING_CALENDAR_ON_DEMAND_VERSION,
           start_date: cursor,
           end_date: input.as_of,
           trading_days: input.trading_days,
+          trading_dates: tradingDates.slice().reverse(),
           calendar_years: [...calendars.keys()].sort((a, b) => a - b),
           source: "TWSE official historical holiday schedule",
           source_urls: [...calendars.values()].map((item) => item.source_url),
