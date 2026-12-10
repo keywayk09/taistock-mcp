@@ -94,18 +94,21 @@ jobs:
               if not dates:
                   dates=set(re.findall(r'(?:最近更新日期|更新日期)\s*[:：]?\s*(\d{4}/\d{1,2}/\d{1,2})',re.sub(r'<[^>]*>',' ',html).replace('&nbsp;',' ')))
               if len(dates)!=1 or dt.datetime.strptime(next(iter(dates)),'%Y/%m/%d').date()!=date: raise ValueError('ISIN_PUBLICATION_DATE:'+str(sorted(dates)))
-              out=set()
+              out=set(); wrong_market=collections.Counter(); wrong_examples=[]
               for row in parser.rows:
                   if len(row)<6: continue
                   match=re.fullmatch(r'([1-9]\d{3})\s+(.+)',row[0])
                   if not match or not row[5].startswith('ES'): continue
-                  if row[3] != market: raise ValueError('ISIN_WRONG_MARKET')
+                  if row[3] != market:
+                      wrong_market[row[3]]+=1
+                      if len(wrong_examples)<12: wrong_examples.append({'code':match.group(1),'market':row[3],'cfi':row[5]})
+                      continue
                   if dt.datetime.strptime(row[2],'%Y/%m/%d').date()>date: continue
                   if not re.fullmatch(r'[A-Z0-9]{12}',row[1]): raise ValueError('ISIN_IDENTITY')
                   if match.group(1) in out: raise ValueError('ISIN_DUPLICATE')
                   out.add(match.group(1))
-              if len(out)<(881 if market=='上櫃' else 1000): raise ValueError('ISIN_COVERAGE:'+str(len(out)))
-              return out
+              if len(out)<(881 if market=='上櫃' else 1000): raise ValueError('ISIN_COVERAGE:'+str(len(out))+'; other_market='+str(dict(wrong_market)))
+              return out,dict(wrong_market),wrong_examples
           def positive_number(value):
               try:
                   n=float(str(value).replace(',',''))
@@ -113,29 +116,54 @@ jobs:
               except (ValueError,TypeError):
                   return False
           assert positive_number('1,234.5') and not positive_number('-') and not positive_number('nan') and not positive_number('0')
-          def quote_batch(market,codes):
-              q=urllib.parse.urlencode({'ex_ch':'|'.join(market+'_'+c+'.tw' for c in codes),'json':'1','delay':'0'})
-              raw=json.loads(bounded_get('https://mis.twse.com.tw/stock/api/getStockInfo.jsp?'+q,2_000_000))
-              rows=raw.get('msgArray')
+          def inspect_quotes(rows,market,codes,expected_date):
               if not isinstance(rows,list): raise ValueError('MIS_SCHEMA')
-              counts=collections.Counter(); seen=set(); good=set(); price_usable=set(); actual_trade=set()
+              counts=collections.Counter(); grouped=collections.defaultdict(list); anomalies=[]
               for row in rows:
-                  code=str(row.get('c','')); date=str(row.get('d','')); ex=str(row.get('ex',''))
-                  if code not in codes or ex!=market or code in seen: raise ValueError('MIS_IDENTITY')
-                  seen.add(code); counts[date]+=1
-                  if date==day.strftime('%Y%m%d'):
+                  if not isinstance(row,dict):
+                      anomalies.append({'reason':'ROW_SCHEMA'}); continue
+                  code=str(row.get('c','')); ex=str(row.get('ex',''))
+                  if code not in codes:
+                      anomalies.append({'reason':'UNREQUESTED_CODE','code':code,'market':ex}); continue
+                  grouped[code].append(row)
+              good=set(); price_usable=set(); actual_trade=set()
+              for code, group in grouped.items():
+                  # Never pick one arbitrary row from conflicting/duplicate responses.
+                  if len(group)!=1:
+                      anomalies.append({'reason':'DUPLICATE_CODE','code':code,'count':len(group),'markets':sorted({str(row.get('ex','')) for row in group})}); continue
+                  row=group[0]; date=str(row.get('d','')); ex=str(row.get('ex',''))
+                  if ex!=market:
+                      anomalies.append({'reason':'MARKET_MISMATCH','code':code,'market':ex}); continue
+                  counts[date]+=1
+                  if date==expected_date:
                       good.add(code)
                       if any(positive_number(row.get(key)) for key in ('z','pz','y')): price_usable.add(code)
                       if positive_number(row.get('z')): actual_trade.add(code)
-              return good,counts,price_usable,actual_trade
+              return good,counts,price_usable,actual_trade,anomalies
+          # Fixture: independent valid rows survive diagnostic isolation; suspect rows never qualify.
+          fixture_date='20261210'
+          fixture=[{'c':'1001','ex':'otc','d':fixture_date,'z':'10'},
+                   {'c':'1002','ex':'tse','d':fixture_date,'z':'10'},
+                   {'c':'1003','ex':'otc','d':fixture_date,'z':'10'},
+                   {'c':'1003','ex':'otc','d':fixture_date,'z':'11'},
+                   {'c':'9999','ex':'otc','d':fixture_date,'z':'10'},
+                   {'c':'1004','ex':'otc','d':'20261209','z':'10'},
+                   {'c':'1005','ex':'otc','d':fixture_date,'z':'-','y':'12'}]
+          g,c,u,t,an=inspect_quotes(fixture,'otc',['1001','1002','1003','1004','1005'],fixture_date)
+          assert g==u=={'1001','1005'} and t=={'1001'} and len(an)==3 and c['20261209']==1
+          print('MIS_IDENTITY_ISOLATION_FIXTURE PASS')
+          def quote_batch(market,codes):
+              q=urllib.parse.urlencode({'ex_ch':'|'.join(market+'_'+c+'.tw' for c in codes),'json':'1','delay':'0'})
+              raw=json.loads(bounded_get('https://mis.twse.com.tw/stock/api/getStockInfo.jsp?'+q,2_000_000))
+              return inspect_quotes(raw.get('msgArray'),market,codes,day.strftime('%Y%m%d'))
           def probe_isin(market,mode,market_label):
               data=bounded_get('https://isin.twse.com.tw/isin/C_public.jsp?strMode='+mode,12_000_000,18 if market=='tse' else 10)
               for encoding in ('utf-8','cp950','big5hkscs'):
                   try: html=data.decode(encoding); break
                   except UnicodeDecodeError: continue
               else: raise ValueError('ISIN_ENCODING')
-              ids=parse_isin(html,market_label,day)
-              result={'publication_date':day.isoformat(),'ordinary_count':len(ids)}
+              ids,other_market,examples=parse_isin(html,market_label,day)
+              result={'publication_date':day.isoformat(),'ordinary_count':len(ids),'other_market_counts':other_market,'other_market_examples':examples,'market_classification_clean':not other_market}
               if market=='otc':
                   for label, id_key, name_key, date_key in [('JSON','SecuritiesCompanyCode','CompanyAbbreviation','Date'),('CSV','公司代號','公司簡稱','出表日期')]:
                       if label not in raw: continue
@@ -148,19 +176,19 @@ jobs:
                   # Bound the diagnostic to ten requests, three in flight, no retry.
                   batches=[codes[i:i+100] for i in range(0,len(codes),100)]
                   if len(batches)>10: raise ValueError('MIS_PROBE_REQUEST_BUDGET')
-                  good=set(); usable=set(); trades=set(); counts=collections.Counter(); errors=[]
+                  good=set(); usable=set(); trades=set(); counts=collections.Counter(); errors=[]; anomalies=[]
                   with concurrent.futures.ThreadPoolExecutor(max_workers=3) as batch_pool:
                       pending={batch_pool.submit(quote_batch,market,batch):i+1 for i,batch in enumerate(batches)}
                       for future in concurrent.futures.as_completed(pending):
                           try:
-                              g,c,u,t=future.result(); good.update(g); counts.update(c); usable.update(u); trades.update(t)
+                              g,c,u,t,an=future.result(); good.update(g); counts.update(c); usable.update(u); trades.update(t); anomalies.extend(dict(x,batch=pending[future]) for x in an)
                           except Exception as exc: errors.append({'batch':pending[future],'error':str(exc)[:200]})
-                  qualified=len(usable)/len(codes)>=0.98 and not errors
-                  print('MIS_FULL_OTC_PROBE',json.dumps({'requested':len(codes),'same_day':len(good),'positive_price_basis':len(usable),'actual_trade_price':len(trades),'date_distribution':dict(counts),'coverage':len(usable)/len(codes),'missing_or_wrong_date':sorted(ids-good),'errors':errors,'candidate_98pct_pass':qualified,'scope':'DIAGNOSTIC_ONLY'},sort_keys=True))
+                  qualified=len(usable)/len(codes)>=0.98 and not errors and not anomalies and not other_market
+                  print('MIS_FULL_OTC_PROBE',json.dumps({'requested':len(codes),'same_day':len(good),'positive_price_basis':len(usable),'actual_trade_price':len(trades),'date_distribution':dict(counts),'coverage':len(usable)/len(codes),'missing_or_wrong_date':sorted(ids-good),'errors':errors,'identity_anomalies':anomalies,'candidate_98pct_pass':qualified,'scope':'DIAGNOSTIC_ONLY'},sort_keys=True))
               else:
                   sample=codes[::max(1,len(codes)//100)][:100]
-                  good,counts,usable,trades=quote_batch(market,sample)
-                  print('MIS_PROBE',market,json.dumps({'requested':len(sample),'same_day':len(good),'positive_price_basis':len(usable),'actual_trade_price':len(trades),'date_distribution':dict(counts),'missing_or_wrong_date':sorted(set(sample)-good),'scope':'SAMPLE_ONLY'},sort_keys=True))
+                  good,counts,usable,trades,anomalies=quote_batch(market,sample)
+                  print('MIS_PROBE',market,json.dumps({'requested':len(sample),'same_day':len(good),'positive_price_basis':len(usable),'actual_trade_price':len(trades),'date_distribution':dict(counts),'missing_or_wrong_date':sorted(set(sample)-good),'identity_anomalies':anomalies,'scope':'SAMPLE_ONLY'},sort_keys=True))
           with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
               jobs={m:pool.submit(probe_isin,m,mode,label) for m,mode,label in [('tse','2','上市'),('otc','4','上櫃')]}
               for m,job in jobs.items():
