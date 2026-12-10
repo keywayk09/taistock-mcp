@@ -140,18 +140,50 @@ export function createIsinRosterLoader(relay=loadIsinRelay,direct=loadOfficialIs
 export const loadSharedOfficialIsin=createIsinRosterLoader();
 
 type Raw=Record<string,unknown>;
+type MisCompany=Pick<IsinCompany,"symbol"|"name"|"sector">;
+type ListedMasterRoster={market:"tse";publication_date:string;rows:MisCompany[];source:"TWSE_DATED_COMPANY_JSON"};
+type MisRoster=IsinRoster|ListedMasterRoster;
+export const TWSE_DATED_COMPANY_JSON="https://openapi.twse.com.tw/v1/opendata/t187ap03_L";
+// This is an independent official company master, not an ISIN publication.
+// A stale or undated response is not eligible, even if every MIS quote is current.
+export function parseDatedListedCompanyMaster(value:unknown,date:string,minimum:number=ISIN_MINIMUM.tse):ListedMasterRoster{
+  if(normalizeSnapshotDate(date)!==date||!Array.isArray(value)||!value.length||value.length>1500)throw Error("LISTED_MASTER_SCHEMA");
+  const rows=new Map<string,MisCompany>(),dates=new Set<string>();
+  for(const raw of value){
+    if(!raw||typeof raw!=="object"||Array.isArray(raw))throw Error("LISTED_MASTER_ROW");
+    const day=normalizeSnapshotDate(raw["出表日期"]);
+    if(!day)throw Error("LISTED_MASTER_PUBLICATION_DATE_UNVERIFIED");
+    dates.add(day);
+    const symbol=String(raw["公司代號"]??"").trim(),name=String(raw["公司簡稱"]??"").trim();
+    if(!symbol||!name)throw Error("LISTED_MASTER_IDENTITY");
+    if(!ordinary(symbol,name))continue;
+    const listed=normalizeSnapshotDate(raw["上市日期"]);
+    if(!listed||listed>date)throw Error("LISTED_MASTER_LISTING_DATE:"+symbol);
+    if(rows.has(symbol))throw Error("LISTED_MASTER_DUPLICATE:"+symbol);
+    rows.set(symbol,{symbol,name,sector:String(raw["產業別"]??"").trim()});
+  }
+  if(dates.size!==1||!dates.has(date))throw Error("LISTED_MASTER_PUBLICATION_DATE:"+[...dates].sort().join(","));
+  if(rows.size<minimum)throw Error("LISTED_MASTER_COVERAGE:"+rows.size+"/"+minimum);
+  return {market:"tse",publication_date:date,source:"TWSE_DATED_COMPANY_JSON",rows:[...rows.values()].sort((a,b)=>a.symbol.localeCompare(b.symbol))};
+}
+export async function loadDatedListedCompanyMaster(date:string,fetcher:typeof fetch=fetch):Promise<ListedMasterRoster>{
+  const res=await fetcher(TWSE_DATED_COMPANY_JSON,{redirect:"manual",signal:AbortSignal.timeout(8_000),headers:{Accept:"application/json","User-Agent":"taistock-mcp-stable-market/1.0"}});
+  if(!res.ok)throw Error("LISTED_MASTER_HTTP_"+res.status);
+  return parseDatedListedCompanyMaster(JSON.parse(new TextDecoder().decode(await boundedBody(res,4_000_000))),date);
+}
+
 export function strictMisTrade(raw:Raw){
   const price=resolveMisPriceIdentity(raw);
   return price.price_status==="TRADE_VERIFIED"&&price.previous_close!==null?price:null;
 }
-export function inspectIsinMisRows(raw:Raw[],roster:IsinRoster){
+export function inspectIsinMisRows(raw:Raw[],roster:MisRoster){
   const meta=new Map(roster.rows.map(x=>[x.symbol,x]));const grouped=new Map<string,Raw[]>();const errors:string[]=[];
   for(const row of raw){
     const symbol=String(row.c??"");
     if(!meta.has(symbol)){errors.push("MIS_UNREQUESTED:"+symbol);continue;}
     const list=grouped.get(symbol)??[];list.push(row);grouped.set(symbol,list);
   }
-  const rows:{raw:Raw;meta:IsinCompany}[]=[];
+  const rows:{raw:Raw;meta:MisCompany}[]=[];
   for(const [symbol,list] of grouped){
     if(list.length!==1){errors.push("MIS_DUPLICATE:"+symbol);continue;}
     const row=list[0];
@@ -174,7 +206,7 @@ export async function fetchOfficialMis(market:IsinMarket,codes:string[],timeoutM
   if(rows.some(x=>!codes.includes(String(x.c??""))))throw Error("MIS_BATCH_UNREQUESTED");
   return rows;
 }
-export async function loadIsinMisRows(roster:IsinRoster,load=(market:IsinMarket,codes:string[],timeout:number)=>fetchOfficialMis(market,codes,timeout)){
+export async function loadIsinMisRows(roster:MisRoster,load=(market:IsinMarket,codes:string[],timeout:number)=>fetchOfficialMis(market,codes,timeout)){
   const batches:string[][]=[];for(let i=0;i<roster.rows.length;i+=100)batches.push(roster.rows.slice(i,i+100).map(x=>x.symbol));
   if(batches.length>15)throw Error("ISIN_MIS_REQUEST_BUDGET");
   const out=await loadMisBatchesWithRecovery<Raw>(batches,ISIN_MIS_CONCURRENCY,(codes,timeout)=>load(roster.market,codes,candidateMisTimeout(timeout)));
@@ -185,9 +217,9 @@ export async function loadIsinMisRows(roster:IsinRoster,load=(market:IsinMarket,
 }
 
 export type IsinMisResult=Awaited<ReturnType<typeof loadIsinMisRows>>;
-export function buildIsinMisSnapshot(roster:IsinRoster,result:IsinMisResult):MarketSnapshot{
+export function buildIsinMisSnapshot(roster:MisRoster,result:IsinMisResult):MarketSnapshot{
   const market=roster.market==="tse"?"TWSE":"TPEx";
-  const provider=roster.market==="tse"?"TWSE_ISIN_MIS_TSE":"TWSE_ISIN_MIS_OTC";
+  const provider=roster.source==="TWSE_DATED_COMPANY_JSON"?"TWSE_DATED_COMPANY_JSON_MIS_TSE":roster.market==="tse"?"TWSE_ISIN_MIS_TSE":"TWSE_ISIN_MIS_OTC";
   const rows:StableSnapshotRow[]=[];
   const errors=[...result.errors];
   const meta=new Map(roster.rows.map(x=>[x.symbol,x]));
@@ -206,7 +238,7 @@ export function buildIsinMisSnapshot(roster:IsinRoster,result:IsinMisResult):Mar
     if(price.close===null&&price.trade_volume===null)continue;
     rows.push({market,symbol,name,sector:company.sector,...price,
       last_updated:[item.raw.d,item.raw.t].filter(Boolean).join(" "),
-      source:"TWSE exact-date ISIN "+(roster.source??"OFFICIAL_HTML")+" roster + TWSE MIS "+roster.market+" quotes"});
+      source:(roster.source==="TWSE_DATED_COMPANY_JSON"?"TWSE exact-date listed company JSON":"TWSE exact-date ISIN "+(roster.source??"OFFICIAL_HTML"))+" roster + TWSE MIS "+roster.market+" quotes"});
   }
   const expected=roster.rows.length;
   if(!expected||rows.length/expected<ISIN_COMPLETENESS)errors.push("ISIN_NORMALIZED_COVERAGE:"+rows.length+"/"+expected);
@@ -214,10 +246,20 @@ export function buildIsinMisSnapshot(roster:IsinRoster,result:IsinMisResult):Mar
     expected_roster_count:expected,errors,fallback_errors:result.recovered};
 }
 export async function loadOfficialIsinSnapshot(market:IsinMarket,date:string,
-  rosterLoader=loadSharedOfficialIsin,quoteLoader=loadIsinMisRows):Promise<MarketSnapshot>{
-  const roster=await rosterLoader(market,date);
+  rosterLoader=loadSharedOfficialIsin,quoteLoader=loadIsinMisRows,listedLoader=loadDatedListedCompanyMaster):Promise<MarketSnapshot>{
+  let roster:MisRoster;
+  const diagnostics:string[]=[];
+  try{roster=await rosterLoader(market,date);}
+  catch(error){
+    if(market!=="tse")throw error;
+    diagnostics.push("ISIN_LISTED_ROSTER:"+String(error));
+    // Only one MIS census. Recover the independent roster BEFORE requesting any quotes.
+    try{roster=await listedLoader(date);}
+    catch(failure){throw Error(diagnostics.join("; ")+"; DATED_LISTED_MASTER:"+String(failure));}
+  }
   if(roster.market!==market||roster.publication_date!==date||roster.rows.length<ISIN_MINIMUM[market])throw Error("ISIN_ROSTER_CONTRACT");
-  return buildIsinMisSnapshot(roster,await quoteLoader(roster));
+  const result=buildIsinMisSnapshot(roster,await quoteLoader(roster));
+  return {...result,fallback_errors:[...(result.fallback_errors??[]),...diagnostics]};
 }
 export async function selectListedIsinFallback(primary:MarketSnapshot,date:string,load:()=>Promise<MarketSnapshot>):Promise<MarketSnapshot>{
   if(!primary.errors.length&&primary.rows.length&&primary.rows.every(r=>normalizeSnapshotDate(r.last_updated)===date))return primary;

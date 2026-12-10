@@ -155,3 +155,35 @@ import {ISIN_ROOT,ISIN_MAX_BYTES} from "../src/v6/official-isin-mis.ts";
   await assert.rejects(createHostedIsinFetcher(async()=>{throw Error("ISIN_CURL_TRANSFER_FAILED:28")})(ISIN_ROOT+"4"),/TRANSFER_FAILED/);
 }
 console.log("Hosted ISIN bounded curl transport, no redirect/retry, exact HTTP trailer: PASS");
+
+import {parseDatedListedCompanyMaster,loadDatedListedCompanyMaster,loadOfficialIsinSnapshot,TWSE_DATED_COMPANY_JSON} from "../src/v6/official-isin-mis.ts";
+{
+  const item=(symbol:string,day="1151210",listed="20200101")=>({"出表日期":day,"公司代號":symbol,"公司簡稱":"測試","產業別":"24","上市日期":listed});
+  const mini=[item("2330"),item("2317")];
+  const direct=parseDatedListedCompanyMaster(mini,date,2);
+  assert.equal(direct.source,"TWSE_DATED_COMPANY_JSON");assert.equal(direct.rows.length,2);
+  assert.throws(()=>parseDatedListedCompanyMaster([item("2330","1151209"),mini[1]],date,2),/PUBLICATION_DATE/);
+  assert.throws(()=>parseDatedListedCompanyMaster(mini.map(x=>({...x,"出表日期":"1151209"})),date,2),/PUBLICATION_DATE:2026-12-09/);
+  assert.throws(()=>parseDatedListedCompanyMaster([item("2330",""),mini[1]],date,2),/PUBLICATION_DATE_UNVERIFIED/);
+  assert.throws(()=>parseDatedListedCompanyMaster([mini[0],mini[0]],date,2),/DUPLICATE/);
+  assert.throws(()=>parseDatedListedCompanyMaster([item("2330","1151210","20261211"),mini[1]],date,2),/LISTING_DATE/);
+  assert.throws(()=>parseDatedListedCompanyMaster([mini[0]],date,2),/COVERAGE/);
+  const full=Array.from({length:1086},(_,i)=>item(String(1000+i)));
+  const loader=async(d:string)=>loadDatedListedCompanyMaster(d,async(input,init)=>{
+    assert.equal(String(input),TWSE_DATED_COMPANY_JSON);assert.equal(init?.redirect,"manual");
+    assert.ok(init?.signal);return new Response(JSON.stringify(full));
+  });
+  let quotes=0;
+  const quoteLoader:typeof loadIsinMisRows=async(r)=>{quotes++;return loadIsinMisRows(r,async(m,c)=>c.map(x=>({...row,c:x,ex:m})));};
+  const unavailable=async()=>{throw Error("ISIN_ORIGIN_TIMEOUT")};
+  const snap=await loadOfficialIsinSnapshot("tse",date,unavailable,quoteLoader,loader);
+  assert.equal(snap.provider,"TWSE_DATED_COMPANY_JSON_MIS_TSE");assert.equal(snap.expected_roster_count,1086);
+  assert.equal(snap.normalized_count,1086);assert.deepEqual(snap.errors,[]);assert.equal(quotes,1);
+  assert.match(snap.fallback_errors!.join(","),/ISIN_ORIGIN_TIMEOUT/);
+  assert.equal(inspectMarketPriceQuality(snap.rows,0.98,1086).price_eligible,true);
+  assert.ok(snap.rows.every(x=>!x.source.includes("ISIN")));
+  await assert.rejects(loadOfficialIsinSnapshot("tse",date,unavailable,quoteLoader,async()=>{throw Error("LISTED_MASTER_PUBLICATION_DATE:2026-12-09")}),/DATED_LISTED_MASTER.*2026-12-09/);
+  await assert.rejects(loadOfficialIsinSnapshot("otc",date,unavailable,quoteLoader,loader),/ISIN_ORIGIN_TIMEOUT/);
+  assert.equal(quotes,1,"no quote census when no eligible roster");
+}
+console.log("Independent exact-date listed company JSON fallback, provenance, stale rejection and single MIS census: PASS");

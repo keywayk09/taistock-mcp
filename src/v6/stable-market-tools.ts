@@ -28,6 +28,7 @@ import { isOrdinaryStock, normalizeMisOtcRow, rankingRows, inspectMarketPriceQua
  * - TPEx quotes: TWSE MIS otc_<symbol>.tw batches
  * - TPEx master outage: same-day TWSE ISIN ordinary-stock universe, then MIS OTC.
  * - Stale listed daily table: same-day TWSE ISIN ordinary-stock universe, then MIS TSE.
+ * - Listed ISIN roster unavailable: independently exact-date TWSE listed company JSON, then the same MIS TSE census.
  * The existing wire contract ID remains compatible; source providers identify the extension.
  *
  * Fugle market snapshots/rankings and FinMind are intentionally NOT required
