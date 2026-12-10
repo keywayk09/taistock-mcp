@@ -592,6 +592,14 @@ import {parseTpexTradeStatus,loadTpexTradeStatus,TPEX_TRADE_STATUS_URL} from "..
     return new Response(csv);
   });assert.deepEqual(fetched,evidence);
   await assert.rejects(loadTpexTradeStatus(date,async()=>new Response("",{status:302})),/TPEX_STATUS_HTTP_302/);
+
+  // Big5 bytes of an independently encoded official-shaped CSV fixture.
+  const big5=Uint8Array.from([184,234,174,198,164,233,180,193,44,195,210,168,233,165,78,184,185,44,195,210,168,233,166,87,186,217,44,176,177,164,238,165,230,169,246,10,49,49,53,47,49,50,47,49,48,44,52,56,48,52,44,164,106,178,164,45,75,89,44,162,231,10]);
+  const big5Evidence=await loadTpexTradeStatus(date,async()=>new Response(big5));
+  assert.deepEqual(big5Evidence.suspended,["4804"]);assert.equal(big5Evidence.row_count,1);
+  // A dangling lead byte is invalid in both UTF-8 and Big5; never accept replacement decoding.
+  await assert.rejects(loadTpexTradeStatus(date,async()=>new Response(Uint8Array.from([0x81]))),TypeError);
+
   const codes=["3624","4804","4805"];
   const q=(c:string)=>({c,ex:"otc",d:"20261210",z:"-",v:"100"});
   const norm=(r:Record<string,unknown>)=>normalizeMisOtcRow(r,{symbol:String(r.c),name:"Fixture",sector:""});

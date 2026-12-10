@@ -62,7 +62,7 @@ export async function loadTpexTradeStatus(date:string,fetcher:typeof fetch=fetch
   }finally{await reader.cancel().catch(()=>{});reader.releaseLock();}
   const bytes=new Uint8Array(size);let offset=0;for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.length;}
   let csv:string;
-  try{csv=new TextDecoder("utf-8",{fatal:true}).decode(bytes);}
-  catch{csv=new TextDecoder("big5",{fatal:true}).decode(bytes);}
+  try{csv=new TextDecoder("utf-8",{fatal:true,ignoreBOM:false}).decode(bytes);}
+  catch{csv=new TextDecoder("big5",{fatal:true,ignoreBOM:false}).decode(bytes);}
   return parseTpexTradeStatus(csv,date);
 }
