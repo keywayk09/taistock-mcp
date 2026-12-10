@@ -14,6 +14,7 @@ import {
   loadStableMarketUniverse,
   stableUniverseDateQuality,
   STABLE_MARKET_SOURCE_CONTRACT,
+  stableUniversePriceQuality,
   type StableSnapshotRow,
 } from "./stable-market-tools";
 
@@ -66,12 +67,12 @@ function errorText(error: unknown) {
 function intradayPosition(row: StableSnapshotRow) {
   const high = row.high ?? 0;
   const low = row.low ?? 0;
-  return high > low ? clamp(((row.close - low) / (high - low)) * 100) : 50;
+  return high > low && row.close!==null ? clamp(((row.close - low) / (high - low)) * 100) : 50;
 }
 
 function fastScore(row: StableSnapshotRow, mode: Mode) {
   const cfg = MODE[mode];
-  const valueRatio = row.trade_value > 0 ? Math.max(1, row.trade_value / cfg.minTradeValue) : 0;
+  const valueRatio = row.trade_value!==null&&row.trade_value > 0 ? Math.max(1, row.trade_value / cfg.minTradeValue) : 0;
   const liquidity = valueRatio > 0 ? clamp(50 + Math.log10(valueRatio) * 22) : 0;
   const change = row.change_percent ?? 0;
   let move = 55;
@@ -89,7 +90,7 @@ function diversify(rows: StableSnapshotRow[], mode: Mode) {
   const cfg = MODE[mode];
   const sorted = rows
     .map((row) => ({ row, score: fastScore(row, mode) }))
-    .sort((a, b) => b.score - a.score || b.row.trade_value - a.row.trade_value);
+    .sort((a, b) => b.score - a.score || (b.row.trade_value??0) - (a.row.trade_value??0));
   const sectorCounts = new Map<string, number>();
   const output: Array<{ row: StableSnapshotRow; score: number }> = [];
   const sectorCap = mode === "stable" ? 5 : mode === "balanced" ? 7 : 9;
@@ -146,7 +147,7 @@ function technicalContext(row: StableSnapshotRow, bars: DailyBar[]): TechnicalRo
 function finalScore(row: TechnicalRow, mode: Mode) {
   const cfg = MODE[mode];
   const technical = clamp(row.technical_score);
-  const valueRatio = row.trade_value > 0 ? Math.max(1, row.trade_value / cfg.minTradeValue) : 0;
+  const valueRatio = row.trade_value!==null&&row.trade_value > 0 ? Math.max(1, row.trade_value / cfg.minTradeValue) : 0;
   const liquidity = valueRatio > 0 ? clamp(55 + Math.log10(valueRatio) * 20) : 0;
   const volatility = Math.max(0, row.annualized_volatility_60d_percent ?? 65);
   const drawdown = Math.abs(Math.min(0, row.max_drawdown_percent ?? -30));
@@ -176,7 +177,7 @@ function finalScore(row: TechnicalRow, mode: Mode) {
   if (technical >= 70) reasons.push("日線趨勢偏強");
   if ((row.return_60d_percent ?? 0) > 8) reasons.push(`近60日相對強勢 ${row.return_60d_percent}%`);
   if (d20 != null && d20 >= -5 && d20 <= 2.5) reasons.push("接近20日關鍵高點，適合等突破或回踩確認");
-  if (row.trade_value >= cfg.minTradeValue * 3) reasons.push("成交值流動性充足");
+  if (row.trade_value!==null&&row.trade_value >= cfg.minTradeValue * 3) reasons.push("成交值流動性充足");
   if ((row.change_percent ?? 0) > cfg.maxDailyGain) cautions.push("當日漲幅過大，避免追價");
   if ((extension ?? 0) > cfg.maxExtensionAtr) cautions.push("離20日均線過遠");
   if (volatility > 65) cautions.push("近60日波動偏高");
@@ -189,13 +190,15 @@ export async function runStableSwingScreen(env: Env, input: { mode?: Mode; top_n
   const cfg = MODE[mode];
   const universe = await loadStableMarketUniverse();
   const dateQuality = stableUniverseDateQuality(universe);
-  if (!universe.usable || !dateQuality.current_date_eligible) {
+  const priceQuality=stableUniversePriceQuality(universe);
+  if (!universe.usable || !dateQuality.current_date_eligible || !priceQuality.price_eligible) {
     return {
       version: STABLE_SWING_SCREEN_VERSION,
       source_contract: STABLE_MARKET_SOURCE_CONTRACT,
       status: "DATA_UNAVAILABLE",
       candidates: [],
       date_quality: dateQuality,
+      price_quality:priceQuality,
       coverage: {
         listed: universe.TWSE.normalized_count,
         otc: universe.TPEx.normalized_count,
@@ -206,8 +209,8 @@ export async function runStableSwingScreen(env: Env, input: { mode?: Mode; top_n
   }
 
   const liquid = universe.rows
-    .filter((row) => row.trade_value >= cfg.minTradeValue)
-    .filter((row) => (row.change_percent ?? 0) > -9.5 && (row.change_percent ?? 0) < 9.8);
+    .filter(row=>row.close!==null&&row.trade_value!==null&&row.trade_value>=cfg.minTradeValue)
+    .filter(row=>row.change_percent!==null&&row.change_percent > -9.5&&row.change_percent < 9.8);
   const fast = diversify(liquid, mode);
   const technicalPool = fast.slice(0, Math.min(cfg.technicalPool, fast.length));
   const settled = await concurrencyMap(technicalPool, 4, async (item) => {

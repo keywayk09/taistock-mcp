@@ -16,6 +16,7 @@ import { aggregateMarket, regimeFromAggregate } from "./market-breadth";
 import { inspectMarketSnapshotDate, taipeiSnapshotDate } from "./market-snapshot-date";
 import { loadTwseDatedMarket, selectTwseDatedSnapshot } from "./twse-dated-market-fallback";
 import { loadMisBatchesWithRecovery } from "./mis-batch-recovery";
+import { resolveMisPriceIdentity, inspectMarketPriceQuality, type MisPriceStatus } from "./mis-price-identity";
 
 /**
  * Frozen full-market source contract.
@@ -62,15 +63,16 @@ export type StableSnapshotRow = {
   open: number | null;
   high: number | null;
   low: number | null;
-  close: number;
+  close: number | null;
+  price_status?: MisPriceStatus;
   previous_close: number | null;
   change: number | null;
   change_percent: number | null;
   trade_volume: number | null;
-  trade_value: number;
+  trade_value: number | null;
   last_updated: string | null;
   source: string;
-  trade_value_basis: "official" | "last_x_volume_estimate";
+  trade_value_basis: "official" | "last_x_volume_estimate" | "unavailable" | "no_trade";
 };
 
 export type MarketSnapshot = {
@@ -320,31 +322,18 @@ async function fetchMisOtcBatch(symbols: string[], timeoutMs: number): Promise<O
   return Array.isArray(body?.msgArray) ? (body.msgArray as unknown[]).map(rec) : [];
 }
 
-function normalizeMisOtcRow(raw: Obj, fallback: CompanyMeta): StableSnapshotRow | null {
-  const symbol = String(raw.c ?? fallback.symbol ?? "").trim();
+export function normalizeMisOtcRow(raw: Obj, fallback: CompanyMeta): StableSnapshotRow | null {
+  const symbol = String(raw.c ?? "").trim();
   const name = String(raw.n ?? raw.nf ?? fallback.name ?? "").trim();
-  if (!isOrdinaryStock(symbol, name)) return null;
-  const last = numberValue(raw.z) ?? numberValue(raw.pz) ?? numberValue(raw.y);
-  const previous = numberValue(raw.y);
-  if (last == null || last <= 0) return null;
-  const volumeLots = numberValue(raw.v);
+  if (symbol !== fallback.symbol || !isOrdinaryStock(symbol, name)) return null;
+  if (raw.ex != null && String(raw.ex).toLowerCase() !== "otc") return null;
+  const price=resolveMisPriceIdentity(raw);
+  if(price.close===null && price.trade_volume===null)return null;
   return {
-    market: "TPEx",
-    symbol,
-    name,
-    sector: fallback.sector,
-    open: numberValue(raw.o),
-    high: numberValue(raw.h),
-    low: numberValue(raw.l),
-    close: last,
-    previous_close: previous,
-    change: previous != null ? last - previous : null,
-    change_percent: previous != null && previous > 0 ? round((last / previous - 1) * 100, 2) : null,
-    trade_volume: volumeLots != null ? volumeLots * 1000 : null,
-    trade_value: volumeLots != null && volumeLots > 0 ? last * volumeLots * 1000 : 0,
+    market: "TPEx", symbol, name, sector: fallback.sector,
+    ...price,
     last_updated: [raw.d, raw.t].filter(Boolean).join(" ") || null,
     source: "MOPSFIN TPEx company master + TWSE MIS OTC quotes",
-    trade_value_basis: "last_x_volume_estimate",
   };
 }
 
@@ -459,6 +448,12 @@ function marketRows(universe: StableMarketUniverse, legacyMarket: LegacyMarket) 
   return legacyMarket === "TSE" ? universe.TWSE.rows : universe.TPEx.rows;
 }
 
+export function stableUniversePriceQuality(universe: StableMarketUniverse) {
+  const listed=inspectMarketPriceQuality(universe.TWSE.rows);
+  const otc=inspectMarketPriceQuality(universe.TPEx.rows);
+  return {listed,otc,price_eligible:universe.usable&&listed.price_eligible&&otc.price_eligible};
+}
+
 function sectorAggregation(rows: StableSnapshotRow[], topN: number) {
   const groups = new Map<string, StableSnapshotRow[]>();
   for (const row of rows) {
@@ -469,12 +464,12 @@ function sectorAggregation(rows: StableSnapshotRow[], topN: number) {
     groups.set(sector, list);
   }
   const sectors = [...groups.entries()].map(([sector, stocks]) => {
-    const liquid = stocks.filter((row) => row.change_percent != null && (row.trade_volume ?? 0) > 0);
+    const liquid = stocks.filter((row) => row.change_percent != null && row.trade_value != null && (row.trade_volume ?? 0) > 0);
     if (!liquid.length) return null;
     const average = liquid.reduce((sum, row) => sum + Number(row.change_percent ?? 0), 0) / liquid.length;
-    const weight = liquid.reduce((sum, row) => sum + row.trade_value, 0);
+    const weight = liquid.reduce((sum, row) => sum + (row.trade_value ?? 0), 0);
     const weighted = weight > 0
-      ? liquid.reduce((sum, row) => sum + Number(row.change_percent ?? 0) * row.trade_value, 0) / weight
+      ? liquid.reduce((sum, row) => sum + Number(row.change_percent ?? 0) * (row.trade_value ?? 0), 0) / weight
       : average;
     return {
       sector,
@@ -498,13 +493,14 @@ function toLegacyRow(row: StableSnapshotRow) {
     symbol: row.symbol,
     name: row.name,
     type: "COMMONSTOCK",
-    open: row.open ?? 0,
-    high: row.high ?? 0,
-    low: row.low ?? 0,
+    open: row.market==="TPEx"?row.open:row.open??0,
+    high: row.market==="TPEx"?row.high:row.high??0,
+    low: row.market==="TPEx"?row.low:row.low??0,
     close: row.close,
-    change: row.change ?? 0,
-    change_percent: row.change_percent ?? 0,
-    trade_volume: row.trade_volume ?? 0,
+    change: row.market==="TPEx"?row.change:row.change??0,
+    change_percent: row.market==="TPEx"?row.change_percent:row.change_percent??0,
+    trade_volume: row.market==="TPEx"?row.trade_volume:row.trade_volume??0,
+    ...(row.price_status?{price_status:row.price_status,price_identity_eligible:row.price_status==="TRADE_VERIFIED"&&row.change_percent!==null}:{}),
     trade_value: row.trade_value,
     last_updated: row.last_updated,
     market: row.market,
@@ -514,12 +510,13 @@ function toLegacyRow(row: StableSnapshotRow) {
   };
 }
 
-function rankingRows(rows: StableSnapshotRow[], ranking: "gainers" | "losers" | "volume" | "value", topN: number) {
-  const copy = rows.filter((row) => row.close > 0);
+export function rankingRows(rows: StableSnapshotRow[], ranking: "gainers" | "losers" | "volume" | "value", topN: number) {
+  const copy = rows.filter(row=>ranking==="volume"?row.trade_volume!==null&&row.trade_volume>=0:
+    row.close!==null&&row.close>0&&(ranking==="value"?row.trade_value!==null:row.change_percent!==null));
   if (ranking === "gainers") copy.sort((a, b) => Number(b.change_percent ?? -Infinity) - Number(a.change_percent ?? -Infinity));
   else if (ranking === "losers") copy.sort((a, b) => Number(a.change_percent ?? Infinity) - Number(b.change_percent ?? Infinity));
   else if (ranking === "volume") copy.sort((a, b) => Number(b.trade_volume ?? 0) - Number(a.trade_volume ?? 0));
-  else copy.sort((a, b) => b.trade_value - a.trade_value);
+  else copy.sort((a, b) => (b.trade_value ?? 0) - (a.trade_value ?? 0));
   return copy.slice(0, topN).map(toLegacyRow);
 }
 
@@ -623,13 +620,35 @@ export async function loadScopedMarketRankings(
   topN: number,
   loader: (market: LegacyMarket) => Promise<MarketSnapshot> = loadScopedMarket,
 ) {
-  const result = await resolveScopedMarketRankings(markets, MIN_COVERAGE, loader, rows => rankingRows(rows, ranking, topN),taipeiSnapshotDate(),{TSE:12_000,OTC:30_000});
+  const qualityByMarket=new Map<LegacyMarket,ReturnType<typeof inspectMarketPriceQuality>>();
+  const result = await resolveScopedMarketRankings(markets, MIN_COVERAGE, async market=>{
+    const snapshot=await loader(market);
+    qualityByMarket.set(market,inspectMarketPriceQuality(snapshot.rows));
+    return snapshot;
+  }, rows => rankingRows(rows, ranking, topN),taipeiSnapshotDate(),{TSE:12_000,OTC:30_000});
+  const results=result.results.map(row=>{
+    const price_quality=qualityByMarket.get(row.market)??null;
+    const metricReady=price_quality!==null&&(ranking==="volume"?price_quality.volume_eligible:price_quality.price_eligible);
+    const ranking_eligible=row.status==="READY"&&metricReady;
+    const partial=row.status==="READY"&&!metricReady;
+    const historicalPartial=row.status==="HISTORICAL_ONLY"&&!metricReady;
+    return {...row,price_quality,ranking_eligible,decision_eligible:ranking_eligible&&price_quality?.price_eligible===true,
+      status:partial?"PARTIAL":row.status,
+      data:partial?null:row.data,historical_data:historicalPartial?null:row.historical_data,
+      ...(partial?{partial_data:row.data,errors:[...row.errors,"RANKING_METRIC_COVERAGE_INCOMPLETE"]}:{}),
+      ...(historicalPartial?{partial_historical_data:row.historical_data}:{}),
+    };
+  });
+  const ready=results.filter(row=>row.status==="READY").length;
+  const status=ready===results.length&&ready>0?"READY":ready>0||results.some(row=>row.status==="PARTIAL")?"PARTIAL":result.status;
+  const partial_errors=results.flatMap(row=>row.errors.map(error=>row.market+":"+error));
   return {
     source: "TWSE official + MOPSFIN/TWSE MIS",
     version: STABLE_MARKET_TOOLS_VERSION,
     source_contract: STABLE_MARKET_SOURCE_CONTRACT,
     ranking, retrieved_at: new Date().toISOString(),
-    ...result,
+    ...result,results,status,partial_errors,
+    full_market_usable:results.length===2&&results.every(row=>row.decision_eligible),
   };
 }
 
@@ -657,6 +676,8 @@ export function registerStableMarketTools(server: McpServer, env: Env) {
     if (!universe.usable) throw new Error(`全市場資料未達完整門檻：TWSE=${universe.TWSE.normalized_count}, TPEx=${universe.TPEx.normalized_count}; ${[...universe.TWSE.errors, ...universe.TPEx.errors].join("; ")}`);
     const dateQuality = stableUniverseDateQuality(universe);
     if (!dateQuality.current_date_eligible) return { content: [{ type: "text" as const, text: JSON.stringify({ status: "DATE_UNAVAILABLE", decision_eligible: false, date_quality: dateQuality }) }] };
+    const priceQuality=stableUniversePriceQuality(universe);
+    if(!priceQuality.price_eligible)return {content:[{type:"text" as const,text:JSON.stringify({status:"PRICE_COVERAGE_INCOMPLETE",decision_eligible:false,date_quality:dateQuality,price_quality:priceQuality})}]};
     const listed = aggregateMarket(universe.TWSE.rows);
     const otc = aggregateMarket(universe.TPEx.rows);
     const combined = aggregateMarket(universe.rows);
@@ -705,7 +726,9 @@ export function registerStableMarketTools(server: McpServer, env: Env) {
     if (universeResult.status === "rejected") errors.push(errorText(universeResult.reason));
     const universe = universeResult.status === "fulfilled" ? universeResult.value : null;
     if (universe && !universe.usable) errors.push(...universe.TWSE.errors, ...universe.TPEx.errors);
-    const breadth = universe?.usable && stableUniverseDateQuality(universe).current_date_eligible ? aggregateMarket(universe.rows) : null;
+    const priceQuality=universe?stableUniversePriceQuality(universe):null;
+    const breadth = universe?.usable && stableUniverseDateQuality(universe).current_date_eligible && priceQuality?.price_eligible ? aggregateMarket(universe.rows) : null;
+    if(universe&&!priceQuality?.price_eligible)errors.push("PRICE_COVERAGE_INCOMPLETE");
     const fxRows = fxResult.status === "fulfilled" ? arr(fxResult.value.body) : [];
     const payload = {
       source: "CBC + TWSE official + MOPSFIN/TWSE MIS",
@@ -715,7 +738,8 @@ export function registerStableMarketTools(server: McpServer, env: Env) {
       usd_twd_latest: fxRows.at(-1) ?? null,
       market: breadth,
       market_regime: breadth ? regimeFromAggregate(breadth) : "unavailable",
-      full_market_usable: universe?.usable === true && stableUniverseDateQuality(universe).current_date_eligible,
+      full_market_usable: universe?.usable === true && stableUniverseDateQuality(universe).current_date_eligible && priceQuality?.price_eligible===true,
+      price_quality:priceQuality,
       coverage_usable: universe?.usable === true,
       date_quality: universe ? stableUniverseDateQuality(universe) : null,
       partial_errors: errors,
