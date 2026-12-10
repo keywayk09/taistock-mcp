@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
 import {execFile} from "node:child_process";
-import {mkdtemp,rm,readFile} from "node:fs/promises";
+import {mkdtemp,rm,readFile,mkdir,lstat} from "node:fs/promises";
 import {tmpdir} from "node:os";
-import {join} from "node:path";
+import {join,resolve} from "node:path";
 import {captureIsinRoster} from "./capture-official-isin-relay.ts";
-import {loadOfficialIsinSnapshot,loadIsinRelay,ISIN_MINIMUM,type IsinMarket} from "../src/v6/official-isin-mis.ts";
+import {loadOfficialIsinSnapshot,loadIsinRelay,parseIsinRelayEnvelope,ISIN_MINIMUM,type IsinMarket} from "../src/v6/official-isin-mis.ts";
 import {loadTpexCompanyMasterRelay,parseTpexMasterRelay,type TpexCompanyMeta} from "../src/v6/tpex-company-master-recovery.ts";
 import {inspectMarketPriceQuality,isOrdinaryStock,rankingRows} from "../src/v6/mis-price-identity.ts";
 import type {StableSnapshotRow,MarketSnapshot} from "../src/v6/stable-market-tools.ts";
@@ -159,7 +159,21 @@ const date=taipeiSnapshotDate();
  const dailyEvidence=probeTpexDaily(date);
  
 const failures:string[]=[];
-const stage=await mkdtemp(join(tmpdir(),"diamond-isin-read-only-"));
+// The optional PR-scoped cache contains public roster envelopes only, never
+// quotes, code, credentials or production relay writes. Exact date, schema and
+// digest are revalidated on every read; cache transport is not source proof.
+const requestedStage=process.env.DIAMOND_ISIN_PR_CACHE==="1"?process.env.DIAMOND_ISIN_PR_ROOT:undefined;
+const permittedStage=resolve(process.env.RUNNER_TEMP??tmpdir(),"diamond-isin-pr");
+if(requestedStage&&(resolve(requestedStage)!==permittedStage||process.env.DIAMOND_ISIN_PR_DATE!==date||process.env.GITHUB_EVENT_NAME!=="pull_request"))throw Error("PR_CACHE_SCOPE");
+const stage=requestedStage?permittedStage:await mkdtemp(join(tmpdir(),"diamond-isin-read-only-"));
+await mkdir(stage,{recursive:true});
+async function readPrRoster(market:IsinMarket){
+  if(!requestedStage)throw Error("PR_CACHE_DISABLED");
+  const path=join(stage,date,"isin-"+market+"-v1.json");
+  const st=await lstat(path);
+  if(!st.isFile()||st.size>1_500_000)throw Error("PR_CACHE_FILE");
+  return parseIsinRelayEnvelope(JSON.parse(await readFile(path,"utf8")),market,date);
+}
 async function preflightRoster(market:IsinMarket,date:string){
   try{
     const roster=await loadIsinRelay(market,date);
@@ -168,8 +182,15 @@ async function preflightRoster(market:IsinMarket,date:string){
     return roster;
   }catch(e){
     console.log("PREFLIGHT_RELAY_UNAVAILABLE",market,e instanceof Error?e.message:String(e));
-    const roster=await captureIsinRoster(stage,market,date);
-    console.log("PREFLIGHT_ROSTER",market,"LOCAL_WRITER_READBACK_NOT_PUBLISHED",roster.rows.length);
+    let roster;
+    try{
+      roster=await readPrRoster(market);
+      console.log("PREFLIGHT_ROSTER",market,"PR_CACHE_REVALIDATED_NOT_PUBLISHED",roster.rows.length);
+    }catch(cacheError){
+      console.log("PR_ROSTER_CACHE_MISS",market,String(cacheError));
+      roster=await captureIsinRoster(stage,market,date);
+      console.log("PREFLIGHT_ROSTER",market,"LOCAL_WRITER_READBACK_NOT_PUBLISHED",roster.rows.length);
+    }
     if(market==="otc")for(const row of roster.rows)observedOtcRoster.set(row.symbol,row);
     return roster;
   }
@@ -228,6 +249,13 @@ for(const path of ["/health","/health/full-market"]){
     console.log("DEPLOYED_BASELINE",JSON.stringify({path,http_status:r.status,status:p.status,usable:p.usable,listed:p.listed,otc:p.otc,date_quality:p.date_quality,price_quality:p.price_quality,decision_eligible:p.decision_eligible}));
   }catch(e){console.log("DEPLOYED_BASELINE_ERROR",path,e instanceof Error?e.message:String(e));}
 }
-await rm(stage,{recursive:true,force:true});
+if(requestedStage){
+  for(const market of ["tse","otc"] as const){
+    try{
+      const roster=await readPrRoster(market);
+      console.log("PR_ROSTER_CACHE_VERIFIED",market,roster.rows.length);
+    }catch(e){console.log("PR_ROSTER_CACHE_NOT_SAVED",market,String(e));}
+  }
+}else await rm(stage,{recursive:true,force:true});
 console.log("CANDIDATE_RECOVERY_GATE",JSON.stringify(failures));
 if(failures.length)process.exitCode=1;

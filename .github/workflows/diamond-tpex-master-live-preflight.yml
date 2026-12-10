@@ -15,6 +15,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   live-master:
@@ -30,5 +31,74 @@ jobs:
           set -euo pipefail
           python3 scripts/capture-tpex-company-master-relay.py --self-test
           node --experimental-strip-types tests/official-isin-mis.test.ts
+      - name: Pin Taipei date and verify included cache capacity
+        id: capacity
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PUBLIC_REPO: ${{ github.event.repository.private == false }}
+        run: |
+          set -euo pipefail
+          day=$(TZ=Asia/Taipei date +%F)
+          echo "date=$day" >> "$GITHUB_OUTPUT"
+          echo "enabled=false" >> "$GITHUB_OUTPUT"
+          if [ "$PUBLIC_REPO" != true ]; then exit 0; fi
+          usage=$(curl -fsS --max-time 5 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/$REPO/actions/cache/usage" || true)
+          if printf '%s' "$usage" | python3 -c 'import json,sys; n=json.load(sys.stdin).get("active_caches_size_in_bytes");sys.exit(0 if type(n) is int and 0<=n<=9000000000 else 1)' 2>/dev/null; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+            echo "PR_ROSTER_CACHE_CAPACITY_OK"
+          else
+            echo "PR_ROSTER_CACHE_CAPACITY_UNVERIFIED_OR_LIMITED; skip persistent cache"
+          fi
+      - uses: actions/cache/restore@v4
+        id: tse_cache
+        if: steps.capacity.outputs.enabled == 'true'
+        with:
+          path: ${{ runner.temp }}/diamond-isin-pr/${{ steps.capacity.outputs.date }}/isin-tse-v1.json
+          key: diamond-pr-roster-v1-${{ github.event.pull_request.number }}-${{ steps.capacity.outputs.date }}-tse
+      - uses: actions/cache/restore@v4
+        id: otc_cache
+        if: steps.capacity.outputs.enabled == 'true'
+        with:
+          path: ${{ runner.temp }}/diamond-isin-pr/${{ steps.capacity.outputs.date }}/isin-otc-v1.json
+          key: diamond-pr-roster-v1-${{ github.event.pull_request.number }}-${{ steps.capacity.outputs.date }}-otc
       - name: Verify both actual candidate market paths and record deployed baseline
+        env:
+          DIAMOND_ISIN_PR_CACHE: ${{ steps.capacity.outputs.enabled == 'true' && '1' || '0' }}
+          DIAMOND_ISIN_PR_ROOT: ${{ runner.temp }}/diamond-isin-pr
+          DIAMOND_ISIN_PR_DATE: ${{ steps.capacity.outputs.date }}
         run: node --experimental-strip-types scripts/diamond-official-isin-live-preflight.ts
+      - name: Revalidate public exact-date cache bytes before save
+        id: verified
+        if: always() && steps.capacity.outputs.enabled == 'true'
+        shell: bash
+        env:
+          ROSTER_ROOT: ${{ runner.temp }}/diamond-isin-pr
+          ROSTER_DATE: ${{ steps.capacity.outputs.date }}
+        run: |
+          node --experimental-strip-types --input-type=module <<'JS'
+          import {readFile,lstat,appendFile} from 'node:fs/promises';
+          import {join} from 'node:path';
+          import {parseIsinRelayEnvelope} from './src/v6/official-isin-mis.ts';
+          for(const market of ['tse','otc']){
+            try{
+              const file=join(process.env.ROSTER_ROOT,process.env.ROSTER_DATE,'isin-'+market+'-v1.json');
+              const st=await lstat(file);
+              if(!st.isFile()||st.size>1500000)throw Error('FILE');
+              const roster=await parseIsinRelayEnvelope(JSON.parse(await readFile(file,'utf8')),market,process.env.ROSTER_DATE);
+              await appendFile(process.env.GITHUB_OUTPUT,market+'=true\n');
+              console.log('PR_ROSTER_CACHE_SAVE_ELIGIBLE',market,roster.rows.length,st.size);
+            }catch(e){console.log('PR_ROSTER_CACHE_SAVE_REJECTED',market,String(e));}
+          }
+          JS
+      - uses: actions/cache/save@v4
+        if: always() && steps.capacity.outputs.enabled == 'true' && steps.verified.outputs.tse == 'true' && steps.tse_cache.outputs.cache-hit != 'true'
+        with:
+          path: ${{ runner.temp }}/diamond-isin-pr/${{ steps.capacity.outputs.date }}/isin-tse-v1.json
+          key: ${{ steps.tse_cache.outputs.cache-primary-key }}
+      - uses: actions/cache/save@v4
+        if: always() && steps.capacity.outputs.enabled == 'true' && steps.verified.outputs.otc == 'true' && steps.otc_cache.outputs.cache-hit != 'true'
+        with:
+          path: ${{ runner.temp }}/diamond-isin-pr/${{ steps.capacity.outputs.date }}/isin-otc-v1.json
+          key: ${{ steps.otc_cache.outputs.cache-primary-key }}
