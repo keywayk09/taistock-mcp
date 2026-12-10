@@ -20,7 +20,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 scripts/capture-tpex-company-master-relay.py --self-test
-          python3 - <<'PY'
+          python3 -u - <<'PY'
           import collections, csv, datetime as dt, importlib.util, io, json, pathlib, re, urllib.request
           from zoneinfo import ZoneInfo
           spec = importlib.util.spec_from_file_location('master', 'scripts/capture-tpex-company-master-relay.py')
@@ -28,10 +28,28 @@ jobs:
           spec.loader.exec_module(master)
           day = dt.datetime.now(ZoneInfo('Asia/Taipei')).date()
           expected = f'{day.year-1911}{day.month:02d}{day.day:02d}'
+          import subprocess
+          def fetch_bounded(url, maximum=12_000_000, deadline=10):
+              # Socket inactivity timeouts alone do not bound DNS/redirect/slow bodies.
+              # Curl has a total transfer deadline; subprocess timeout also kills it.
+              cmd=['curl','--silent','--show-error','--connect-timeout','4',
+                   '--max-time',str(deadline),'--max-filesize',str(maximum),
+                   '--proto','=https','--user-agent','taistock-mcp-read-only-preflight/1.0',
+                   '--header','Accept: */*','--referer','https://mis.twse.com.tw/stock/index.jsp',
+                   '--write-out','\\n%{http_code}',url]
+              result=subprocess.run(cmd,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=deadline+2,check=False)
+              if result.returncode: raise ValueError('TRANSFER_FAILED_'+str(result.returncode)+':'+result.stderr.decode('utf-8','replace')[:160])
+              body,sep,code=result.stdout.rpartition(b'\n')
+              if not sep or not code.isdigit() or len(body)>maximum: raise ValueError('HTTP_OR_BODY_LIMIT')
+              return int(code),body
+          def bounded_get(url, maximum=12_000_000):
+              code,body=fetch_bounded(url,maximum)
+              if code!=200: raise ValueError('HTTP_'+str(code))
+              return body
           raw = {}
           for label, url in [('JSON',master.JSON_URL),('CSV',master.CSV_URL)]:
               try:
-                  body = master.read(url)
+                  body = bounded_get(url).decode('utf-8-sig')
                   rows = json.loads(body) if label == 'JSON' else list(csv.DictReader(io.StringIO(body)))
                   if not isinstance(rows,list) or not rows: raise ValueError('EMPTY_OR_SCHEMA')
                   date_key = 'Date' if label == 'JSON' else '出表日期'
@@ -69,13 +87,6 @@ jobs:
                       self.row.append(''.join(self.cell).strip()); self.cell=None
                   elif tag=='tr' and self.row is not None:
                       self.rows.append(self.row); self.row=None; self.cell=None
-          def bounded_get(url, maximum=12_000_000):
-              req=urllib.request.Request(url,headers={'User-Agent':'taistock-mcp-read-only-preflight/1.0','Accept':'*/*','Referer':'https://mis.twse.com.tw/stock/index.jsp'})
-              with urllib.request.urlopen(req,timeout=8) as resp:
-                  if resp.status!=200 or urllib.parse.urlsplit(resp.geturl()).hostname!=urllib.parse.urlsplit(url).hostname: raise ValueError('HTTP_OR_REDIRECT')
-                  data=resp.read(maximum+1)
-                  if len(data)>maximum: raise ValueError('BODY_LIMIT')
-                  return data
           def parse_isin(html, market, date):
               parser=IsinTable(); parser.feed(html)
               dates=set(re.findall(r'(?:最近更新日期|更新日期)\s*[:：]?\s*(\d{4}/\d{1,2}/\d{1,2})',html.replace('&nbsp;',' ')))
@@ -134,7 +145,7 @@ jobs:
           try:
               import hashlib
               url = 'https://raw.githubusercontent.com/keywayk09/taistock-mcp/market-data-relay/data/market-data/tpex-relay/'+day.isoformat()+'/company-master-v1.json'
-              published = json.loads(master.read(url))
+              published = json.loads(bounded_get(url))
               computed = hashlib.sha256(published['payload'].encode()).hexdigest()
               valid = master.valid(published,day)
               print('PUBLISHED_MASTER',json.dumps({'date':published.get('source_date'),'rows':published.get('row_count'),'sha256':computed,'declared_sha256':published.get('sha256'),'valid':valid},sort_keys=True))
@@ -144,15 +155,8 @@ jobs:
               failures.append('PUBLISHED_MASTER_UNOBSERVABLE')
           for endpoint in ('/health','/health/full-market'):
               try:
-                  import urllib.error
-                  req = urllib.request.Request('https://taistock-mcp.keywayk09.workers.dev'+endpoint,headers={'User-Agent':'taistock-mcp-read-only-preflight/1.0','Accept':'application/json'})
-                  try:
-                      response = urllib.request.urlopen(req,timeout=45)
-                  except urllib.error.HTTPError as error:
-                      response = error
-                  with response:
-                      code = response.code
-                      body = json.load(response)
+                  code, payload = fetch_bounded('https://taistock-mcp.keywayk09.workers.dev'+endpoint, 2_000_000, 22)
+                  body = json.loads(payload)
                   print('LIVE_HEALTH',endpoint,code,json.dumps({'status':body.get('status'),'usable':body.get('usable'),'listed':body.get('listed'),'otc':body.get('otc'),'date_quality':body.get('date_quality')},ensure_ascii=False))
                   valid = code == 200 and body.get('status') == 'ok'
                   if endpoint == '/health/full-market':
