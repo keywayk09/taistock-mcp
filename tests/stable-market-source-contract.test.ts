@@ -574,3 +574,46 @@ import {inspectMisBatchIdentity,loadMisRowsWithIdentityRecovery,MIS_MISSING_TIME
   assert.equal(large.calls,11);assert.equal(large.rows.length,900);
 }
 console.log("MIS exact missing-symbol repair, observed blank row, identity quarantine and bounded outage: PASS");
+
+import {parseTpexTradeStatus,loadTpexTradeStatus,TPEX_TRADE_STATUS_URL} from "../src/v6/tpex-trade-status.ts";
+{
+  const date="2026-12-10";
+  const header="資料日期,證券代號,證券名稱,分盤交易,停止交易";
+  const csv="\uFEFF"+header+"\r\n115/12/10,4804,大略-KY,,Ｙ\r\n115/12/10,3624,\"光頡,測試\",Ｙ,\r\n";
+  const evidence=parseTpexTradeStatus(csv,date);
+  assert.deepEqual(evidence.suspended,["4804"]);assert.equal(evidence.row_count,2);
+  assert.throws(()=>parseTpexTradeStatus(csv.replace("115/12/10","115/12/09"),date),/TPEX_STATUS_DATE/);
+  assert.throws(()=>parseTpexTradeStatus(csv+"115/12/10,4804,大略-KY,,Y\r\n",date),/TPEX_STATUS_DUPLICATE/);
+  assert.throws(()=>parseTpexTradeStatus(csv.replace(",,Ｙ",",,N"),date),/TPEX_STATUS_FLAG/);
+  assert.throws(()=>parseTpexTradeStatus(header+"\n",date),/TPEX_STATUS_EMPTY/);
+  assert.throws(()=>parseTpexTradeStatus(csv.replace("停止交易","其他"),date),/TPEX_STATUS_HEADER/);
+  const fetched=await loadTpexTradeStatus(date,async(url,init)=>{
+    assert.equal(url,TPEX_TRADE_STATUS_URL);assert.equal(init?.redirect,"manual");assert.ok(init?.signal);
+    return new Response(csv);
+  });assert.deepEqual(fetched,evidence);
+  await assert.rejects(loadTpexTradeStatus(date,async()=>new Response("",{status:302})),/TPEX_STATUS_HTTP_302/);
+  const codes=["3624","4804","4805"];
+  const q=(c:string)=>({c,ex:"otc",d:"20261210",z:"-",v:"100"});
+  const norm=(r:Record<string,unknown>)=>normalizeMisOtcRow(r,{symbol:String(r.c),name:"Fixture",sector:""});
+  const calls:string[][]=[];let statusCalls=0;
+  const classified=await loadMisRowsWithIdentityRecovery([codes],2,async c=>{
+    calls.push(c);return c.length===3?[q("3624"),{c:"",z:"-"}]:c.map(q);
+  },norm,"otc",date,()=>0,async()=>{statusCalls++;return evidence;});
+  assert.equal(statusCalls,1);assert.deepEqual(calls,[codes,["4805"]]);
+  assert.equal(classified.rows.length,2);assert.deepEqual(classified.remaining,["4804"]);
+  assert.deepEqual(classified.official_suspended_missing,["4804"]);assert.deepEqual(classified.unknown_missing,[]);
+  assert.equal(classified.trade_status_date,date);assert.equal(classified.rows.length/codes.length,2/3);
+  assert.ok(!classified.rows.some(r=>r.symbol==="4804"));
+  const failed=await loadMisRowsWithIdentityRecovery([codes],2,async c=>c.length===3?[q("3624")]:c.map(q),norm,"otc",date,()=>0,async()=>{throw Error("offline");});
+  assert.equal(failed.calls,2);assert.equal(failed.rows.length,3);assert.deepEqual(failed.official_suspended_missing,[]);
+  const stale=await loadMisRowsWithIdentityRecovery([codes],2,async c=>c.length===3?[q("3624")]:c.map(q),norm,"otc",date,()=>0,async()=>({...evidence,date:"2026-12-09"}));
+  assert.equal(stale.rows.length,3);assert.equal(stale.trade_status_date,null);
+  let neverCalled=0;
+  const down=await loadMisRowsWithIdentityRecovery([codes],2,async()=>{throw new DOMException("timeout","TimeoutError");},norm,"otc",date,()=>0,async()=>{neverCalled++;return evidence;});
+  assert.equal(down.calls,1);assert.equal(neverCalled,0);
+  let clock=0;
+  const late=await loadMisRowsWithIdentityRecovery([codes],2,async()=>[q("3624")],norm,"otc",date,()=>clock,async()=>{clock=13_000;return evidence;});
+  assert.equal(late.calls,1);assert.deepEqual(late.official_suspended_missing,["4804"]);assert.deepEqual(late.unknown_missing,["4805"]);
+}
+assert.match(stable,/taipeiSnapshotDate\(\),Date.now,loadTpexTradeStatus/);
+console.log("Official TPEx exact-date suspension classification, missing-only repair and unchanged denominator: PASS");

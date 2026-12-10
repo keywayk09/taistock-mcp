@@ -3,6 +3,7 @@ import {promisify} from "node:util";
 import {loadMisRowsWithIdentityRecovery} from "../src/v6/mis-row-identity-recovery.ts";
 import {normalizeMisOtcRow,inspectMarketPriceQuality} from "../src/v6/mis-price-identity.ts";
 import {inspectMarketSnapshotDate,taipeiSnapshotDate} from "../src/v6/market-snapshot-date.ts";
+import {loadTpexTradeStatus} from "../src/v6/tpex-trade-status.ts";
 
 const run=promisify(execFile);
 const date=taipeiSnapshotDate();
@@ -36,7 +37,7 @@ async function load(codes:string[],timeout:number):Promise<Raw[]>{
     throw e;
   }finally{entry.elapsed_ms=Date.now()-start;}
 }
-const result=await loadMisRowsWithIdentityRecovery(batches,2,load,r=>normalizeMisOtcRow(r,{symbol:String(r.c??""),name:String(r.n??r.nf??""),sector:""}),"otc",date);
+const result=await loadMisRowsWithIdentityRecovery(batches,2,load,r=>normalizeMisOtcRow(r,{symbol:String(r.c??""),name:String(r.n??r.nf??""),sector:""}),"otc",date,Date.now,loadTpexTradeStatus);
 const dateQuality=inspectMarketSnapshotDate(result.rows,date);
 const priceQuality=inspectMarketPriceQuality(result.rows);
 const ratio=result.rows.length/symbols.length;
@@ -45,5 +46,5 @@ const classifiedPrice=priceQuality.verified_price+priceQuality.no_trade;
 const coverageReady=result.errors.length===0&&ratio>=0.98&&dateQuality.current_date_eligible&&volumeCount/symbols.length>=0.98;
 const priceReady=coverageReady&&classifiedPrice/symbols.length>=0.98;
 console.log("CANDIDATE_MIS_ATTEMPTS",JSON.stringify(attempts));
-console.log("CANDIDATE_MIS_RECOVERY",JSON.stringify({date,requested:symbols.length,accepted:result.rows.length,ratio,raw_count:result.raw_count,calls:result.calls,remaining:result.remaining,errors:result.errors,diagnostics:result.fallback_errors,date_quality:dateQuality,price_quality:priceQuality,price_ratio_of_requested:classifiedPrice/symbols.length,volume_ratio_of_requested:volumeCount/symbols.length,coverage_eligible:coverageReady,price_eligible:priceReady,missing_4804:result.remaining.includes("4804"),scope:"100 fixed symbols; actual candidate logic via GitHub runner, not Worker deployment"}));
+console.log("CANDIDATE_MIS_RECOVERY",JSON.stringify({date,requested:symbols.length,accepted:result.rows.length,ratio,raw_count:result.raw_count,calls:result.calls,remaining:result.remaining,errors:result.errors,diagnostics:result.fallback_errors,date_quality:dateQuality,price_quality:priceQuality,price_ratio_of_requested:classifiedPrice/symbols.length,volume_ratio_of_requested:volumeCount/symbols.length,coverage_eligible:coverageReady,price_eligible:priceReady,missing_4804:result.remaining.includes("4804"),official_suspended_missing:result.official_suspended_missing,unknown_missing:result.unknown_missing,trade_status_date:result.trade_status_date,scope:"100 fixed symbols; actual candidate logic via GitHub runner, not Worker deployment"}));
 if(!coverageReady||!priceReady)process.exitCode=1;

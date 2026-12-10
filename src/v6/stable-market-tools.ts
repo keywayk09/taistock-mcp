@@ -16,6 +16,7 @@ import { aggregateMarket, regimeFromAggregate } from "./market-breadth";
 import { inspectMarketSnapshotDate, taipeiSnapshotDate } from "./market-snapshot-date";
 import { loadTwseDatedMarket, selectTwseDatedSnapshot } from "./twse-dated-market-fallback";
 import { loadMisRowsWithIdentityRecovery } from "./mis-row-identity-recovery";
+import { loadTpexTradeStatus } from "./tpex-trade-status";
 import { isOrdinaryStock, normalizeMisOtcRow, rankingRows, inspectMarketPriceQuality, type MisPriceStatus } from "./mis-price-identity";
 
 /**
@@ -328,7 +329,7 @@ async function loadTpexMopsMis(universe: CompanyMeta[]): Promise<MarketSnapshot>
     const result=await loadMisRowsWithIdentityRecovery<Obj,StableSnapshotRow>(batches,MIS_MAX_CONCURRENCY,fetchMisOtcBatch,item=>{
       const fallback=meta.get(String(item.c??"").trim());
       return fallback?normalizeMisOtcRow(item,fallback):null;
-    },"otc",taipeiSnapshotDate());
+    },"otc",taipeiSnapshotDate(),Date.now,loadTpexTradeStatus);
     const {rows,errors}=result;
     const completenessRatio = universe.length ? rows.length / universe.length : 0;
     if (rows.length < MIN_COVERAGE.TPEx) errors.push(`MOPSFIN+MIS normalized TPEx coverage only ${rows.length}/${universe.length}`);

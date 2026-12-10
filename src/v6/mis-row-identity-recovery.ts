@@ -1,5 +1,6 @@
 import {loadMisBatchesWithRecovery} from "./mis-batch-recovery.ts";
 import {normalizeSnapshotDate} from "./market-snapshot-date.ts";
+import {TPEX_TRADE_STATUS_URL,type TpexTradeStatusEvidence} from "./tpex-trade-status.ts";
 
 type Raw=Record<string,unknown>;
 type QuoteRow={symbol:string;last_updated:string|null};
@@ -49,6 +50,7 @@ export function inspectMisBatchIdentity<T extends Raw>(raw:T[],symbols:string[],
 export async function loadMisRowsWithIdentityRecovery<T extends Raw,R extends QuoteRow>(
   batches:string[][],concurrency:number,load:(symbols:string[],timeoutMs:number)=>Promise<T[]>,
   normalize:(raw:T)=>R|null,market:"otc"|"tse",expectedDate:string,now=Date.now,
+  loadTradeStatus?:(date:string)=>Promise<TpexTradeStatusEvidence>,
 ){
   const start=now(),symbols=batches.flat(),expected=new Set(symbols);
   if(expected.size!==symbols.length||symbols.some(c=>! /^[1-9]\d{3}$/.test(c)))throw Error("MIS_REQUEST_IDENTITY");
@@ -86,9 +88,24 @@ export async function loadMisRowsWithIdentityRecovery<T extends Raw,R extends Qu
   if(placeholders)diagnostics.push("MIS_EMPTY_PLACEHOLDERS:"+placeholders);
   const sameDate=accepted.size>0&&[...accepted.values()].every(r=>normalizeSnapshotDate(r.last_updated)===expectedDate);
   const chunks:string[][]=[];
-  if(!errors.length&&!issues.length&&sameDate&&missing.length>0&&missing.length<=MIS_MISSING_MAX_SYMBOLS&&
-    now()-start<=MIS_MISSING_START_DEADLINE_MS){
-    for(let i=0;i<missing.length;i+=MIS_MISSING_BATCH_SIZE)chunks.push(missing.slice(i,i+MIS_MISSING_BATCH_SIZE));
+  let suspendedMissing:string[]=[],statusDate:string|null=null;
+  const canRepair=!errors.length&&!issues.length&&sameDate&&missing.length>0&&missing.length<=MIS_MISSING_MAX_SYMBOLS&&now()-start<=MIS_MISSING_START_DEADLINE_MS;
+  if(canRepair&&market==="otc"&&loadTradeStatus){
+    try{
+      const evidence=await loadTradeStatus(expectedDate);
+      if(evidence.date!==expectedDate||evidence.source!==TPEX_TRADE_STATUS_URL||!Number.isInteger(evidence.row_count)||evidence.row_count<1||
+        !Array.isArray(evidence.suspended)||evidence.suspended.length>evidence.row_count||new Set(evidence.suspended).size!==evidence.suspended.length||
+        evidence.suspended.some(c=>! /^[1-9]\d{3}$/.test(c)))throw Error("TPEX_STATUS_EVIDENCE");
+      statusDate=evidence.date;
+      const stopped=new Set(evidence.suspended);
+      suspendedMissing=missing.filter(c=>stopped.has(c));
+      if(suspendedMissing.length)diagnostics.push("MIS_OFFICIAL_SUSPENDED_MISSING:"+suspendedMissing.join(","));
+    }catch(e){diagnostics.push("MIS_TRADE_STATUS_UNAVAILABLE:"+String(e instanceof Error?e.message:e));}
+  }
+  const suspendedSet=new Set(suspendedMissing);
+  const repairable=missing.filter(c=>!suspendedSet.has(c));
+  if(canRepair&&repairable.length>0&&now()-start<=MIS_MISSING_START_DEADLINE_MS){
+    for(let i=0;i<repairable.length;i+=MIS_MISSING_BATCH_SIZE)chunks.push(repairable.slice(i,i+MIS_MISSING_BATCH_SIZE));
     if(calls+chunks.length<=MIS_TOTAL_CALL_LIMIT){
       const before=accepted.size;
       const repairs=await Promise.allSettled(chunks.map(c=>checked(c,MIS_MISSING_TIMEOUT_MS)));
@@ -96,12 +113,12 @@ export async function loadMisRowsWithIdentityRecovery<T extends Raw,R extends Qu
         if(r.status==="fulfilled")add(r.value);
         else diagnostics.push("MIS_MISSING_RETRY_FAILED:"+chunks[i].join(",")+":"+String(r.reason));
       });
-      diagnostics.push("MIS_MISSING_REPAIR:"+String(accepted.size-before)+"/"+missing.length);
+      diagnostics.push("MIS_MISSING_REPAIR:"+String(accepted.size-before)+"/"+repairable.length);
     }else diagnostics.push("MIS_MISSING_REPAIR_BUDGET");
   }
   // New placeholders can occur in repair; original accepted rows are never replaced.
   if(issues.length)errors.push(...issues);
   const remaining=symbols.filter(s=>!accepted.has(s));
   if(remaining.length)diagnostics.push("MIS_MISSING_SYMBOLS:"+remaining.join(","));
-  return {rows:[...accepted.values()],raw_count,errors,fallback_errors:diagnostics,remaining,calls};
+  return {rows:[...accepted.values()],raw_count,errors,fallback_errors:diagnostics,remaining,calls,trade_status_date:statusDate,official_suspended_missing:suspendedMissing,unknown_missing:remaining.filter(c=>!suspendedSet.has(c))};
 }
