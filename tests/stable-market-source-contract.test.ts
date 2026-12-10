@@ -444,7 +444,7 @@ import { selectTwseDatedSnapshot } from "../src/v6/twse-dated-market-fallback.ts
 }
 
 import {resolveMisPriceIdentity,inspectMarketPriceQuality} from "../src/v6/mis-price-identity.ts";
-import {normalizeMisOtcRow,rankingRows} from "../src/v6/stable-market-tools.ts";
+import {normalizeMisOtcRow,rankingRows} from "../src/v6/mis-price-identity.ts";
 {
   // Fixed public MIS observation 2026-12-10 11:44 Taipei.
   const raw=[
@@ -483,6 +483,6 @@ import {normalizeMisOtcRow,rankingRows} from "../src/v6/stable-market-tools.ts";
   assert.equal(aggregateMarket(validRows).stocks,0);
 }
 assert.doesNotMatch(stable,/numberValue\(raw.z\)\s*\?\?\s*numberValue\(raw.pz\)/);
-assert.match(stable,/resolveMisPriceIdentity\(raw\)/);
+assert.match(stable,/normalizeMisOtcRow\(item,\s*fallback\)/);
 assert.match(stable,/RANKING_METRIC_COVERAGE_INCOMPLETE/);
 console.log("MIS observed missing trade prices, retained volume and independent coverage gates: PASS");

@@ -16,7 +16,7 @@ import { aggregateMarket, regimeFromAggregate } from "./market-breadth";
 import { inspectMarketSnapshotDate, taipeiSnapshotDate } from "./market-snapshot-date";
 import { loadTwseDatedMarket, selectTwseDatedSnapshot } from "./twse-dated-market-fallback";
 import { loadMisBatchesWithRecovery } from "./mis-batch-recovery";
-import { resolveMisPriceIdentity, inspectMarketPriceQuality, type MisPriceStatus } from "./mis-price-identity";
+import { isOrdinaryStock, normalizeMisOtcRow, rankingRows, inspectMarketPriceQuality, type MisPriceStatus } from "./mis-price-identity";
 
 /**
  * Frozen full-market source contract.
@@ -116,10 +116,6 @@ function numberValue(value: unknown): number | null {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
-function isOrdinaryStock(symbol: string, name: string) {
-  if (!/^[1-9]\d{3}$/.test(symbol.trim())) return false;
-  return !/(ETF|ETN|指數|債券|債|權證|正2|反1|槓桿|特別股)/i.test(name);
-}
 
 function rowsFromBody(body: unknown): Obj[] {
   if (Array.isArray(body)) return body.map(rec);
@@ -322,20 +318,6 @@ async function fetchMisOtcBatch(symbols: string[], timeoutMs: number): Promise<O
   return Array.isArray(body?.msgArray) ? (body.msgArray as unknown[]).map(rec) : [];
 }
 
-export function normalizeMisOtcRow(raw: Obj, fallback: CompanyMeta): StableSnapshotRow | null {
-  const symbol = String(raw.c ?? "").trim();
-  const name = String(raw.n ?? raw.nf ?? fallback.name ?? "").trim();
-  if (symbol !== fallback.symbol || !isOrdinaryStock(symbol, name)) return null;
-  if (raw.ex != null && String(raw.ex).toLowerCase() !== "otc") return null;
-  const price=resolveMisPriceIdentity(raw);
-  if(price.close===null && price.trade_volume===null)return null;
-  return {
-    market: "TPEx", symbol, name, sector: fallback.sector,
-    ...price,
-    last_updated: [raw.d, raw.t].filter(Boolean).join(" ") || null,
-    source: "MOPSFIN TPEx company master + TWSE MIS OTC quotes",
-  };
-}
 
 async function loadTpexMopsMis(universe: CompanyMeta[]): Promise<MarketSnapshot> {
   try {
@@ -488,37 +470,6 @@ function sectorAggregation(rows: StableSnapshotRow[], topN: number) {
   };
 }
 
-function toLegacyRow(row: StableSnapshotRow) {
-  return {
-    symbol: row.symbol,
-    name: row.name,
-    type: "COMMONSTOCK",
-    open: row.market==="TPEx"?row.open:row.open??0,
-    high: row.market==="TPEx"?row.high:row.high??0,
-    low: row.market==="TPEx"?row.low:row.low??0,
-    close: row.close,
-    change: row.market==="TPEx"?row.change:row.change??0,
-    change_percent: row.market==="TPEx"?row.change_percent:row.change_percent??0,
-    trade_volume: row.market==="TPEx"?row.trade_volume:row.trade_volume??0,
-    ...(row.price_status?{price_status:row.price_status,price_identity_eligible:row.price_status==="TRADE_VERIFIED"&&row.change_percent!==null}:{}),
-    trade_value: row.trade_value,
-    last_updated: row.last_updated,
-    market: row.market,
-    sector: row.sector,
-    provider: row.source,
-    trade_value_basis: row.trade_value_basis,
-  };
-}
-
-export function rankingRows(rows: StableSnapshotRow[], ranking: "gainers" | "losers" | "volume" | "value", topN: number) {
-  const copy = rows.filter(row=>ranking==="volume"?row.trade_volume!==null&&row.trade_volume>=0:
-    row.close!==null&&row.close>0&&(ranking==="value"?row.trade_value!==null:row.change_percent!==null));
-  if (ranking === "gainers") copy.sort((a, b) => Number(b.change_percent ?? -Infinity) - Number(a.change_percent ?? -Infinity));
-  else if (ranking === "losers") copy.sort((a, b) => Number(a.change_percent ?? Infinity) - Number(b.change_percent ?? Infinity));
-  else if (ranking === "volume") copy.sort((a, b) => Number(b.trade_volume ?? 0) - Number(a.trade_volume ?? 0));
-  else copy.sort((a, b) => (b.trade_value ?? 0) - (a.trade_value ?? 0));
-  return copy.slice(0, topN).map(toLegacyRow);
-}
 
 async function healthData(env: Env, testSymbol: string) {
   // Finish the shared market scan before launching ancillary probes so they
