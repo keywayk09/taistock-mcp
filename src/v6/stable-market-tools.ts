@@ -12,6 +12,7 @@ import {
 import { probeGitHubDataRead } from "./github-user-data";
 import { loadTpexCompanyMasterWithFallback, loadTpexCompanyMasterJson, loadTpexCompanyMasterRelay, createTpexSnapshotLoader, TPEX_FALLBACK_MINIMUM } from "./tpex-company-master-recovery";
 import { resolveScopedMarketRankings } from "./scoped-market-ranking";
+import { optionalCompletedSessionRanking } from "./tpex-official-daily-snapshot";
 import { aggregateMarket, regimeFromAggregate } from "./market-breadth";
 import { inspectMarketSnapshotDate, taipeiSnapshotDate } from "./market-snapshot-date";
 import { loadTwseDatedMarket, selectTwseDatedSnapshot } from "./twse-dated-market-fallback";
@@ -571,6 +572,9 @@ export async function loadScopedMarketRankings(
   topN: number,
   loader: (market: LegacyMarket) => Promise<MarketSnapshot> = loadScopedMarket,
 ) {
+  const requestStarted=performance.now();
+  const responseBudget=markets.includes("OTC")?30_000:12_000;
+  const defaultLoader=loader===loadScopedMarket;
   const qualityByMarket=new Map<LegacyMarket,ReturnType<typeof inspectMarketPriceQuality>>();
   const result = await resolveScopedMarketRankings(markets, MIN_COVERAGE, async market=>{
     const snapshot=await loader(market);
@@ -590,6 +594,10 @@ export async function loadScopedMarketRankings(
       ...(historicalPartial?{partial_historical_data:row.historical_data}:{}),
     };
   });
+  // Optional completed-session display only; preserve original quote gate and budget.
+  const otc=results.find(row=>row.market==="OTC");
+  const remainingDisplayBudget=responseBudget-(performance.now()-requestStarted);
+  const completedSession=defaultLoader&&otc?await optionalCompletedSessionRanking(result.requested_date,ranking,topN,otc.ranking_eligible,undefined,undefined,remainingDisplayBudget):null;
   const ready=results.filter(row=>row.status==="READY").length;
   const status=ready===results.length&&ready>0?"READY":ready>0||results.some(row=>row.status==="PARTIAL")?"PARTIAL":result.status;
   const partial_errors=results.flatMap(row=>row.errors.map(error=>row.market+":"+error));
@@ -599,6 +607,7 @@ export async function loadScopedMarketRankings(
     source_contract: STABLE_MARKET_SOURCE_CONTRACT,
     ranking, retrieved_at: new Date().toISOString(),
     ...result,results,status,partial_errors,
+    ...(completedSession?{otc_completed_session_display:completedSession}:{}),
     full_market_usable:results.length===2&&results.every(row=>row.decision_eligible),
   };
 }
