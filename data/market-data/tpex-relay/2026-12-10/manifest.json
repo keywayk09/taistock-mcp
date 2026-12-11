@@ -1,11 +1,7 @@
 {
   "canonical_storage": "keywayk09/tv-papertrader main/data",
-  "capture_errors": {
-    "margin": "RuntimeError: TPEX_MARGIN_OPENAPI_source_date_mismatch:2026-12-09",
-    "sbl_balance": "RuntimeError: TPEX_SBL_MODERN_exact_date_empty",
-    "sbl_volume": "RuntimeError: TPEX_SBL_MODERN_exact_date_empty"
-  },
-  "captured_at_utc": "2026-12-10T09:34:58.983997Z",
+  "capture_errors": {},
+  "captured_at_utc": "2026-12-11T02:38:16.997739Z",
   "datasets": {
     "institutional": {
       "endpoint": "https://www.tpex.org.tw/openapi/v1/tpex_3insti_daily_trading",
@@ -13,16 +9,33 @@
       "row_count": 874,
       "sha256": "19932694e93543c0acb00f84221313e1de3d5c09a91a9276e2ba542ae2e28758",
       "source_date": "2026-12-10"
+    },
+    "margin": {
+      "endpoint": "https://www.tpex.org.tw/www/zh-tw/margin/balance?date=115%2F12%2F10&id=&response=json",
+      "file": "margin.json",
+      "row_count": 926,
+      "sha256": "f2811f19fd9fd2b1f80dbd073fc3718f782c7c61d2ed60759095dcd3043d7a0b",
+      "source_date": "2026-12-10"
+    },
+    "sbl_balance": {
+      "endpoint": "https://www.tpex.org.tw/www/zh-tw/margin/sbl?date=2026%2F12%2F10&id=&response=json",
+      "file": "sbl_balance.json",
+      "row_count": 936,
+      "sha256": "ffb64fbfb332bcd9c43e29fe007fe28d9cedbf0a2b22d280677375a547618b95",
+      "source_date": "2026-12-10"
+    },
+    "sbl_volume": {
+      "endpoint": "https://www.tpex.org.tw/www/zh-tw/margin/sbl?date=2026%2F12%2F10&id=&response=json",
+      "file": "sbl_volume.json",
+      "row_count": 936,
+      "sha256": "b9b681560c64dca6a202be33e3663c1147923407554c5d58340a0463519aa366",
+      "source_date": "2026-12-10"
     }
   },
-  "missing_datasets": [
-    "margin",
-    "sbl_balance",
-    "sbl_volume"
-  ],
+  "missing_datasets": [],
   "schema": "TPEX_OFFICIAL_RELAY_V2",
   "source_owner": "TPEx",
-  "status": "PARTIAL",
+  "status": "COMPLETE",
   "trade_date": "2026-12-10",
   "transport": "GitHub hosted runner exact-date official TPEx JSON API with legacy official fallback"
 }
