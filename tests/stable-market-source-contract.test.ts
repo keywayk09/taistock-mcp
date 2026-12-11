@@ -666,7 +666,8 @@ import {parseTpexOfficialClose,loadTpexOfficialClose,isTpexCloseWindow,TPEX_OFFI
  assert.equal(r.rows[0].trade_volume,77126000);
  const ninetyNine=Array.from({length:99},(_,i)=>String(1000+i));
  const full=parseTpexOfficialClose(head+ninetyNine.map(zero).join(""),date,[...ninetyNine,"4804"]);
- assert.equal(full.classified_of_requested,0.99);assert.equal(full.after_close_candidate_eligible,true);assert.equal(full.intraday_eligible,false);
+ assert.equal(full.classified_of_requested,0.99);assert.equal(full.classification_eligible,true);
+ assert.equal(full.actual_trade_price_coverage_of_requested,0);assert.equal(full.after_close_candidate_eligible,false);assert.equal(full.intraday_eligible,false);
  assert.equal(parseTpexOfficialClose(csv.replace("----,----,----,----,0,0,0","113,----,----,----,0,0,0"),date,roster).invalid[0],"3115");
  assert.equal(parseTpexOfficialClose(csv.replace("----,----,----,----,0,0,0","----,----,----,----,0,0,1"),date,roster).invalid[0],"3115");
  assert.throws(()=>parseTpexOfficialClose(csv+zero("3115"),date,roster),/IDENTITY/);
@@ -698,7 +699,8 @@ import {compareTpexCompletedSession} from "../src/v6/tpex-official-close.ts";
  const trade:import("../src/v6/stable-market-tools.ts").StableSnapshotRow={market:"TPEx",symbol:"1815",name:"富喬",sector:"",open:116,high:118.5,low:112,close:113,previous_close:110,change:3,change_percent:2.73,trade_volume:1000,trade_value:113000,last_updated:date,source:"official JSON",trade_value_basis:"official",price_status:"TRADE_VERIFIED"};
  const zero:typeof trade={...trade,symbol:"3115",name:"富榮綱",open:null,high:null,low:null,close:null,previous_close:null,change:null,change_percent:null,trade_volume:0,trade_value:0,trade_value_basis:"no_trade",price_status:"NO_TRADE"};
  const pass=compareTpexCompletedSession(csv,[trade,zero],roster,date,after);
- assert.equal(pass.ratio,1);assert.equal(pass.after_close_research_eligible,true);assert.equal(pass.intraday_eligible,false);assert.equal(pass.decision_eligible,false);
+ assert.equal(pass.ratio,1);assert.equal(pass.classification_coverage,1);assert.equal(pass.actual_trade_price_coverage,0.5);
+ assert.equal(pass.after_close_research_eligible,false);assert.equal(pass.intraday_eligible,false);assert.equal(pass.decision_eligible,false);
  const mismatch=compareTpexCompletedSession(csv,[{...trade,change:2},zero],roster,date,after);
  assert.equal(mismatch.ratio,0.5);assert.equal(mismatch.after_close_research_eligible,false);
  assert.equal(compareTpexCompletedSession(csv,[trade],roster,date,after).ratio,0.5);
@@ -713,7 +715,8 @@ import {compareTpexCompletedSession} from "../src/v6/tpex-official-close.ts";
  assert.throws(()=>compareTpexCompletedSession(foreignCsv,[trade,zero],roster,date,after),/CSV_UNEXPECTED/);
  const etfCsv=parseTpexOfficialClose(header+"115/12/10,1815,富喬,113,+3,116,118.5,112,1000,113000,1\n115/12/10,3115,富榮綱,----,----,----,----,----,0,0,0\n115/12/10,0050,ETF,113,+3,116,118.5,112,1000,113000,1\n",date,roster.map(x=>x.symbol));
  assert.deepEqual(etfCsv.unexpected_ordinary,[]);
- assert.equal(compareTpexCompletedSession(etfCsv,[trade,zero],roster,date,after).after_close_research_eligible,true);
+ const etfCompare=compareTpexCompletedSession(etfCsv,[trade,zero],roster,date,after);
+ assert.equal(etfCompare.classification_coverage,1);assert.equal(etfCompare.actual_trade_price_coverage,0.5);assert.equal(etfCompare.after_close_research_eligible,false);
 }
 console.log("TPEx dual official representation signed change, volume, value, roster identity and after-close isolation: PASS");
 
@@ -727,7 +730,8 @@ import {qualifyTpexCompletedSession,parseTpexDailyEvidence} from "../src/v6/tpex
  const header="資料日期,代號,名稱,收盤,漲跌,開盤,最高,最低,成交股數,成交金額,成交筆數\n";
  const csv=parseTpexOfficialClose(header+"115/12/10,1815,富喬,113,+3,116,118.5,112,1000,113000,1\n115/12/10,3115,富榮綱,----,----,----,----,----,0,0,0\n",date,roster.map(r=>r.symbol));
  const q=qualifyTpexCompletedSession(csv,rows,roster,date,now,2);
- assert.equal(q.rows.length,2);assert.equal(q.rows[0].sector,"電子");assert.equal(q.rows[1].close,null);assert.equal(q.decision_eligible,false);assert.equal(q.production_eligible,false);assert.equal(q.intraday_eligible,false);
+ assert.equal(q.classification_coverage,1);assert.equal(q.actual_trade_price_coverage,0.5);
+ assert.equal(q.rows.length,0);assert.equal(q.after_close_research_eligible,false);assert.equal(q.decision_eligible,false);assert.equal(q.production_eligible,false);assert.equal(q.intraday_eligible,false);
  const bad=parseTpexDailyEvidence({...raw,tables:[{fields,data:[["1815","富喬","116","118.5","112","114","1000","113000","+3"],raw.tables[0].data[1]]} ]},date);
  assert.equal(qualifyTpexCompletedSession(csv,bad,roster,date,now,2).rows.length,0);
  assert.throws(()=>qualifyTpexCompletedSession(csv,rows,roster,date,now),/ROSTER_COVERAGE/);
@@ -740,13 +744,13 @@ import {createCompletedSessionLoader,optionalCompletedSessionRanking} from "../s
  const date="2026-12-10";let now=Date.parse(date+"T06:01:00Z"),calls=0;
  const roster=[{symbol:"1815",name:"富喬",sector:"電子"},{symbol:"3115",name:"富榮綱",sector:"其他"}];
  const fields=["代號","名稱","開盤","最高","最低","收盤","成交股數","成交金額","漲跌"];
- const rows=parseTpexDailyEvidence({stat:"ok",date:"20261210",tables:[{fields,data:[["1815","富喬","116","118.5","112","113","1000","113000","+3"],["3115","富榮綱","--","--","--","--","0","0","--"]]}]},date);
+ const rows=parseTpexDailyEvidence({stat:"ok",date:"20261210",tables:[{fields,data:[["1815","富喬","116","118.5","112","113","1000","113000","+3"],["3115","富榮綱","10","11","9","10","1000","10000","0"]]}]},date);
  const header="資料日期,代號,名稱,收盤,漲跌,開盤,最高,最低,成交股數,成交金額,成交筆數\n";
- const csv=parseTpexOfficialClose(header+"115/12/10,1815,富喬,113,+3,116,118.5,112,1000,113000,1\n115/12/10,3115,富榮綱,----,----,----,----,----,0,0,0\n",date,roster.map(r=>r.symbol));
+ const csv=parseTpexOfficialClose(header+"115/12/10,1815,富喬,113,+3,116,118.5,112,1000,113000,1\n115/12/10,3115,富榮綱,10,0,10,11,9,1000,10000,1\n",date,roster.map(r=>r.symbol));
  const q=qualifyTpexCompletedSession(csv,rows,roster,date,now,2);
  const loader=createCompletedSessionLoader(async()=>{calls++;return q;},()=>now);
  const result=await optionalCompletedSessionRanking(date,"gainers",20,false,loader,()=>now);
- assert.equal(result?.status,"COMPLETED_SESSION_DISPLAY_ONLY");assert.equal(result?.decision_eligible,false);assert.equal(result?.data?.length,1);
+ assert.equal(result?.status,"COMPLETED_SESSION_DISPLAY_ONLY");assert.equal(result?.decision_eligible,false);assert.equal(result?.data?.length,2);
  const [a,b]=await Promise.all([loader(date),loader(date)]);assert.equal(calls,1);a.rows[0].name="mutated";assert.notEqual(b.rows[0].name,"mutated");
  assert.equal(await optionalCompletedSessionRanking(date,"gainers",20,true,loader,()=>now),null);
  now-=120000;assert.equal(await optionalCompletedSessionRanking(date,"gainers",20,false,loader,()=>now),null);assert.equal(calls,1);
