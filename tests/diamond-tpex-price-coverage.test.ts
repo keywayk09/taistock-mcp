@@ -10,7 +10,7 @@ function csv(priceCount:number,noTradeCount:number){
  for(let i=priceCount;i<symbols.length;i++)lines.push(date+","+symbols[i]+",S"+i+",-,-,-,-,0,0,0,");
  return {symbols,text:lines.join("\n")};
 }
-function closeRows(csvResult){
+function closeRows(csvResult:ReturnType<typeof parseTpexOfficialClose>){
  return csvResult.rows.map(r=>r.status==="NO_TRADE"
   ?{symbol:r.symbol,name:r.name,market:"TPEx",last_updated:date,price_status:"NO_TRADE",close:null,trade_volume:0,trade_value:0}
   :{symbol:r.symbol,name:r.name,market:"TPEx",last_updated:date,price_status:"TRADE_VERIFIED",trade_value_basis:"official",close:r.close,open:r.open,high:r.high,low:r.low,trade_volume:r.trade_volume,trade_value:r.trade_value,change:0,change_percent:0,previous_close:10});
