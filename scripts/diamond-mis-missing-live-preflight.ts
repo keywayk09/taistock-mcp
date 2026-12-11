@@ -1,3 +1,4 @@
+import {createHash} from "node:crypto";
 import {execFile} from "node:child_process";
 import {promisify} from "node:util";
 import {loadMisRowsWithIdentityRecovery} from "../src/v6/mis-row-identity-recovery.ts";
@@ -28,6 +29,13 @@ async function load(codes:string[],timeout:number):Promise<Raw[]>{
     if(status!==200)throw Error("TWSE MIS OTC HTTP "+status+": preflight");
     const body=JSON.parse(stdout.slice(0,end));
     if(String(body?.rtcode??"")!=="0000"||!Array.isArray(body.msgArray)||body.msgArray.some((r:unknown)=>!r||typeof r!=="object"||Array.isArray(r)))throw Error("MIS_SCHEMA");
+    // Retain public price identity fields of the SAME bounded response, no extra request.
+    // Missing keys stay absent; string/number/null values are not normalized.
+    const keys=["c","ch","ex","d","t","z","pz","y","o","h","l","v","tv","a","b"] as const;
+    const rawRows=body.msgArray.map((row:Raw)=>Object.fromEntries(keys.filter(k=>Object.hasOwn(row,k)).map(k=>[k,row[k]])));
+    const evidence=JSON.stringify({requested:codes,received_at:new Date().toISOString(),http_status:status,body_sha256:createHash("sha256").update(stdout.slice(0,end),"utf8").digest("hex"),rows:rawRows});
+    if(rawRows.length<=50 && Buffer.byteLength(evidence,"utf8")<=65536)console.log("CANDIDATE_MIS_RAW_PRICE_FIELDS",evidence);
+    else console.log("CANDIDATE_MIS_RAW_PRICE_FIELDS_HOLD",JSON.stringify({requested:codes,row_count:rawRows.length,reason:"EVIDENCE_SIZE_LIMIT"}));
     entry.rows=body.msgArray.length;
     entry.empty=body.msgArray.filter((r:Raw)=>String(r.c??"").trim()==="").length;
     return body.msgArray;
