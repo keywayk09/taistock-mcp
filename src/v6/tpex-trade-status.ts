@@ -1,7 +1,10 @@
 import {normalizeSnapshotDate} from "./market-snapshot-date.ts";
 
 export const TPEX_TRADE_STATUS_URL="https://www.tpex.org.tw/web/stock/aftertrading/cmode/chtm_result.php?l=zh-tw&o=data";
-export const TPEX_TRADE_STATUS_TIMEOUT_MS=3_000;
+// The official endpoint's observed TLS+TTFB was 6.85 s from the Work runner.
+// Keep this within the caller's 12 s repair-start budget while allowing the
+// source its measured handshake and response time; over-limit remains fail-closed.
+export const TPEX_TRADE_STATUS_TIMEOUT_MS=10_000;
 const MAX_BYTES=262_144;
 export type TpexTradeStatusEvidence={date:string;source:typeof TPEX_TRADE_STATUS_URL;row_count:number;suspended:string[]};
 

@@ -5,6 +5,7 @@ import {mkdtemp,rm,readFile,mkdir,lstat} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join,resolve} from "node:path";
 import {captureIsinRoster} from "./capture-official-isin-relay.ts";
+import {inspectPrIsinCache} from "./pr-isin-cache.ts";
 import {loadTpexOfficialClose} from "../src/v6/tpex-official-close.ts";
 import {parseTpexDailyEvidence,probeTpexDaily,qualifyTpexCompletedSession,optionalCompletedSessionRanking,createCompletedSessionLoader,type DailyEvidenceRow} from "../src/v6/tpex-official-daily-snapshot.ts";
 import {loadOfficialIsinSnapshot,loadIsinMisRows,loadIsinRelay,parseIsinRelayEnvelope,ISIN_MINIMUM,type IsinMarket} from "../src/v6/official-isin-mis.ts";
@@ -158,9 +159,9 @@ await mkdir(stage,{recursive:true});
 async function readPrRoster(market:IsinMarket){
   if(!requestedStage)throw Error("PR_CACHE_DISABLED");
   const path=join(stage,date,"isin-"+market+"-v1.json");
-  const st=await lstat(path);
-  if(!st.isFile()||st.size>1_500_000)throw Error("PR_CACHE_FILE");
-  return parseIsinRelayEnvelope(JSON.parse(await readFile(path,"utf8")),market,date);
+  const result=await inspectPrIsinCache(path,market,date);
+  if(result.status==="NOT_PRESENT")throw Object.assign(Error("PR_CACHE_NOT_PRESENT"),{code:"ENOENT"});
+  return result.roster;
 }
 async function preflightRoster(market:IsinMarket,date:string){
   try{
@@ -282,9 +283,12 @@ for(const path of ["/health","/health/full-market"]){
 if(requestedStage){
   for(const market of ["tse","otc"] as const){
     try{
-      const roster=await readPrRoster(market);
-      console.log("PR_ROSTER_CACHE_VERIFIED",market,roster.rows.length);
-    }catch(e){console.log("PR_ROSTER_CACHE_NOT_SAVED",market,String(e));}
+      const result=await inspectPrIsinCache(join(stage,date,"isin-"+market+"-v1.json"),market,date);
+      if(result.status==="NOT_PRESENT")console.log("PR_ROSTER_CACHE_NOT_NEEDED",market,"verified source path did not require fallback cache");
+      else console.log("PR_ROSTER_CACHE_VERIFIED",market,result.roster.rows.length);
+    }catch(e){
+      console.log("PR_ROSTER_CACHE_NOT_SAVED",market,String(e));
+    }
   }
 }else await rm(stage,{recursive:true,force:true});
 console.log("CANDIDATE_RECOVERY_GATE",JSON.stringify(failures));

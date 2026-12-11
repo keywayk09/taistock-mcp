@@ -130,7 +130,7 @@ function transportOnlyMasterFailure(error:unknown){
   const prefix="MOPSFIN TPEx company master unavailable: ";
   if(!s.startsWith(prefix))return false;
   const parts=s.slice(prefix.length).split(/; official (?:relay|fallback): /);
-  return parts.length>=2&&parts.every(p=>/^(?:The operation was aborted due to timeout|This operation was aborted|timeout|fetch failed|network error|Failed to fetch|HTTP (?:429|5\d\d)\b.*|TPEX_MASTER_(?:RELAY|JSON)_HTTP_(?:302|404|429|5\d\d))$/i.test(p.trim()));
+  return parts.length>=2&&parts.every(p=>/^(?:The operation was aborted due to timeout|This operation was aborted|timeout|fetch failed|network error|Failed to fetch|HTTP (?:429|5\d\d)\b.*|MOPSFIN TPEx company CSV HTTP (?:429|5\d\d)\b.*|TPEX_MASTER_(?:RELAY|JSON)_HTTP_(?:302|404|429|5\d\d))$/i.test(p.trim()));
 }
 export function createTpexMasterSessionLoader(load:(session:string)=>Promise<MasterResult>,minimum=TPEX_FALLBACK_MINIMUM,now=Date.now){
   type Cached={date:string;at:number;value:MasterResult;error:string|null;retryAt:number};

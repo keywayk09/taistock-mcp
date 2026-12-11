@@ -497,6 +497,7 @@ import {createTpexMasterSessionLoader,MASTER_FRESH_MS,MASTER_MAX_AGE_MS,MASTER_R
   const metadata=Array.from({length:900},(_,i)=>({symbol:String(1000+i),name:"Company"+i,sector:"24"}));
   const master={rows:metadata,source:"MOPSFIN" as const,primary_error:null};
   const outage="MOPSFIN TPEx company master unavailable: The operation was aborted due to timeout; official relay: TPEX_MASTER_RELAY_HTTP_404; official fallback: TPEX_MASTER_JSON_HTTP_302";
+  const productionCsv503="MOPSFIN TPEx company master unavailable: MOPSFIN TPEx company CSV HTTP 503: upstream unavailable; official relay: TPEX_MASTER_RELAY_HTTP_404; official fallback: TPEX_MASTER_JSON_HTTP_302";
   let clock=initial,calls=0,mode:"ok"|"transport"|"identity"="ok";
   const read=createTpexMasterSessionLoader(async date=>{
     calls++;assert.match(date,/2026-12-1[01]/);
@@ -517,6 +518,22 @@ import {createTpexMasterSessionLoader,MASTER_FRESH_MS,MASTER_MAX_AGE_MS,MASTER_R
   mode="ok";await read();mode="identity";clock+=MASTER_FRESH_MS;
   await assert.rejects(read(),/SHA_MISMATCH/);
   mode="transport";await assert.rejects(read(),/company master unavailable/);
+  let productionOutage=false;
+  const productionFormat=createTpexMasterSessionLoader(async()=>{
+    if(!productionOutage)return master;
+    throw Error(productionCsv503);
+  },881,()=>clock);
+  const productionFresh=await productionFormat();assert.equal(productionFresh.cache_status,"FRESH");
+  clock+=MASTER_FRESH_MS;productionOutage=true;
+  const productionRecovery=await productionFormat();
+  assert.equal(productionRecovery.cache_status,"RECOVERY");
+  assert.equal(productionRecovery.refresh_error,productionCsv503);
+  productionOutage=false;
+  const redirectFormat=createTpexMasterSessionLoader(async()=>{
+    throw Error("MOPSFIN TPEx company master unavailable: MOPSFIN TPEx company CSV HTTP 302 redirect blocked -> https://unexpected.example/; official relay: TPEX_MASTER_RELAY_HTTP_404; official fallback: TPEX_MASTER_JSON_HTTP_302");
+  },881,()=>clock);
+  clock+=MASTER_FRESH_MS;
+  await assert.rejects(redirectFormat(),/HTTP 302 redirect blocked/);
   mode="ok";clock=Date.parse("2026-12-10T23:59:30+08:00");await read();
   mode="transport";clock=Date.parse("2026-12-11T00:00:00+08:00");await assert.rejects(read(),/company master unavailable/);
   const cold=createTpexMasterSessionLoader(async()=>{throw Error(outage)},881,()=>initial);
@@ -575,8 +592,9 @@ import {inspectMisBatchIdentity,loadMisRowsWithIdentityRecovery,MIS_MISSING_TIME
 }
 console.log("MIS exact missing-symbol repair, observed blank row, identity quarantine and bounded outage: PASS");
 
-import {parseTpexTradeStatus,loadTpexTradeStatus,TPEX_TRADE_STATUS_URL} from "../src/v6/tpex-trade-status.ts";
+import {parseTpexTradeStatus,loadTpexTradeStatus,TPEX_TRADE_STATUS_URL,TPEX_TRADE_STATUS_TIMEOUT_MS} from "../src/v6/tpex-trade-status.ts";
 {
+  assert.equal(TPEX_TRADE_STATUS_TIMEOUT_MS,10_000);
   const date="2026-12-10";
   const header="資料日期,證券代號,證券名稱,分盤交易,停止交易";
   const csv="\uFEFF"+header+"\r\n115/12/10,4804,大略-KY,,Ｙ\r\n115/12/10,3624,\"光頡,測試\",Ｙ,\r\n";

@@ -114,18 +114,24 @@ jobs:
           ROSTER_DATE: ${{ steps.capacity.outputs.date }}
         run: |
           node --experimental-strip-types --input-type=module <<'JS'
-          import {readFile,lstat,appendFile} from 'node:fs/promises';
+          import {appendFile} from 'node:fs/promises';
           import {join} from 'node:path';
-          import {parseIsinRelayEnvelope} from './src/v6/official-isin-mis.ts';
+          import {inspectPrIsinCache} from './scripts/pr-isin-cache.ts';
           for(const market of ['tse','otc']){
             try{
               const file=join(process.env.ROSTER_ROOT,process.env.ROSTER_DATE,'isin-'+market+'-v1.json');
-              const st=await lstat(file);
-              if(!st.isFile()||st.size>1500000)throw Error('FILE');
-              const roster=await parseIsinRelayEnvelope(JSON.parse(await readFile(file,'utf8')),market,process.env.ROSTER_DATE);
-              await appendFile(process.env.GITHUB_OUTPUT,market+'=true\n');
-              console.log('PR_ROSTER_CACHE_SAVE_ELIGIBLE',market,roster.rows.length,st.size);
-            }catch(e){console.log('PR_ROSTER_CACHE_SAVE_REJECTED',market,String(e));}
+              const result=await inspectPrIsinCache(file,market,process.env.ROSTER_DATE);
+              if(result.status==='NOT_PRESENT'){
+                await appendFile(process.env.GITHUB_OUTPUT,market+'=false\n');
+                console.log('PR_ROSTER_CACHE_NOT_PRESENT',market,'verified source path did not require fallback cache');
+              }else{
+                await appendFile(process.env.GITHUB_OUTPUT,market+'=true\n');
+                console.log('PR_ROSTER_CACHE_SAVE_ELIGIBLE',market,result.roster.rows.length,result.size);
+              }
+            }catch(e){
+              await appendFile(process.env.GITHUB_OUTPUT,market+'=false\n');
+              console.log('PR_ROSTER_CACHE_SAVE_REJECTED',market,String(e));
+            }
           }
           JS
       - uses: actions/cache/save@v4
