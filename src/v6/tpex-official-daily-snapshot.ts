@@ -47,9 +47,10 @@ export function parseTpexDailyEvidence(value:unknown,expected:string){
 
 export async function probeTpexDaily(date:string,fetcher:typeof fetch=fetch,clock:()=>number=Date.now){
    if(!isTpexCloseWindow(date,clock()))return {status:"SKIP_NOT_AFTER_CLOSE"} as const;
-   const [y,m,d]=date.split("-");
-   const url=new URL("https://www.tpex.org.tw/web/stock/aftertrading/otc_quotes_no1430/stk_wn1430_result.php");
-   url.search=new URLSearchParams({l:"zh-tw",d:(Number(y)-1911)+"/"+m+"/"+d,se:"EW",o:"json"}).toString();
+   // Same-date round-lot report on the current TPEx web transport. Keep the
+   // existing strict JSON identity, response-size and completed-session gates.
+   const url=new URL("https://www.tpex.org.tw/www/zh-tw/afterTrading/otc");
+   url.search=new URLSearchParams({date:date.replaceAll("-","/"),type:"EW",response:"json"}).toString();
    const start=clock();
    try{
      const res=await fetcher(url,{redirect:"manual",signal:AbortSignal.timeout(8_000),headers:{Accept:"application/json"}});

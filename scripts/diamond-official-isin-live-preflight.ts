@@ -40,7 +40,7 @@ const date=taipeiSnapshotDate();
    assert.equal(special.get("6488")?.classification,"UNKNOWN");
    const after=()=>Date.parse("2026-12-10T06:01:00Z");
    let calls=0;
-   const fake=async()=>{calls++;return new Response(JSON.stringify(dailyFixture));};
+   const fake=async(input:RequestInfo|URL)=>{calls++;const u=new URL(String(input));assert.equal(u.origin,"https://www.tpex.org.tw");assert.equal(u.pathname,"/www/zh-tw/afterTrading/otc");assert.equal(u.searchParams.get("date"),"2026/12/10");assert.equal(u.searchParams.get("type"),"EW");assert.equal(u.searchParams.get("response"),"json");return new Response(JSON.stringify(dailyFixture));};
    assert.equal((await probeTpexDaily("2026-12-10",fake,()=>after()-120000)).status,"SKIP_NOT_AFTER_CLOSE");
    assert.equal(calls,0);
    assert.equal((await probeTpexDaily("2026-12-09",fake,after)).status,"SKIP_NOT_AFTER_CLOSE");
