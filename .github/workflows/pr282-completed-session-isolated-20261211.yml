@@ -1,0 +1,30 @@
+name: PR282 isolated completed-session compile
+on:
+  push:
+    branches:
+      - 'test/pr282-completed-session-isolated-20261211'
+    paths:
+      - '.github/workflows/pr282-completed-session-isolated-20261211.yml'
+permissions:
+  contents: read
+jobs:
+  compile:
+    if: github.repository == 'keywayk09/taistock-mcp'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      WRANGLER_SEND_METRICS: 'false'
+      CI: 'true'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: '05d2866e64d45688de92d3e0ea1d6d7b9e33174d'
+          persist-credentials: false
+      - name: Verify immutable source
+        run: test "$(git rev-parse HEAD)" = '05d2866e64d45688de92d3e0ea1d6d7b9e33174d'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --no-audit --no-fund
+      - run: npm run type-check
+      - run: npx --no-install wrangler deploy --dry-run --outdir /tmp/pr282-dry-run
