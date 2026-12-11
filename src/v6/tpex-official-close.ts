@@ -1,4 +1,5 @@
 import {normalizeSnapshotDate,taipeiSnapshotDate} from "./market-snapshot-date.ts";
+import {marketPriceCoverage} from "./market-price-coverage.ts";
 import {parseCsv} from "./tpex-trade-status.ts";
 import type {StableSnapshotRow} from "./stable-market-tools.ts";
 import {isOrdinaryStock} from "./mis-price-identity.ts";
@@ -55,8 +56,9 @@ export function parseTpexOfficialClose(csv:string,date:string,requested:readonly
   if(!seen.size)throw Error("TPEX_CLOSE_EMPTY");
   const verified_close=rows.filter(r=>r.status==="CLOSE_VERIFIED").length;
   const explicit_no_trade=rows.filter(r=>r.status==="NO_TRADE").map(r=>r.symbol);
-  const classified_of_requested=rows.length/requested.length;
-  return {source:TPEX_OFFICIAL_CLOSE_URL,scope:"AFTER_CLOSE_ONLY" as const,date,header:fields,source_rows:seen.size,requested:requested.length,rows,verified_close,explicit_no_trade,missing:requested.filter(c=>!seen.has(c)),invalid,unexpected_ordinary:unexpectedOrdinary,unpriced_evidence,classified_of_requested,after_close_candidate_eligible:classified_of_requested>=0.98,intraday_eligible:false as const,decision_eligible:false as const};
+  const priceCoverage=marketPriceCoverage({requested:requested.length,verifiedPrice:verified_close,noTrade:explicit_no_trade.length});
+  const classified_of_requested=priceCoverage.classification_coverage;
+  return {source:TPEX_OFFICIAL_CLOSE_URL,scope:"AFTER_CLOSE_ONLY" as const,date,header:fields,source_rows:seen.size,requested:requested.length,rows,verified_close,explicit_no_trade,missing:requested.filter(c=>!seen.has(c)),invalid,unexpected_ordinary:unexpectedOrdinary,unpriced_evidence,classified_of_requested,actual_trade_price_coverage_of_requested:priceCoverage.trade_price_coverage,classification_coverage_of_requested:priceCoverage.classification_coverage,classification_eligible:priceCoverage.classification_eligible,after_close_candidate_eligible:priceCoverage.trade_price_eligible,intraday_eligible:false as const,decision_eligible:false as const};
 }
 export function decodeTpexOfficialClose(bytes:Uint8Array){
   if(bytes.byteLength>MAX_BYTES)throw Error("TPEX_CLOSE_BODY_LIMIT");
@@ -100,6 +102,7 @@ export function compareTpexCompletedSession(csv:ReturnType<typeof parseTpexOffic
       c.close!==null&&c.change!==null&&c.close-c.change>0&&same(c.close-c.change,j.previous_close)&&j.change_percent!==null&&same(Math.round((c.close/(c.close-c.change)-1)*10000)/100,j.change_percent)){verified.push(symbol);continue;}
     mismatched.push({symbol,reason:"PRICE_VOLUME_VALUE_OR_CHANGE"});
   }
-  const classified=verified.length+noTrade.length,ratio=classified/roster.length;
-  return {date,scope:"AFTER_CLOSE_RESEARCH_ONLY" as const,expected_roster_count:roster.length,verified_close:verified.length,explicit_no_trade:noTrade.length,classified,ratio,missing,mismatched,after_close_research_eligible:ratio>=0.98,intraday_eligible:false as const,decision_eligible:false as const};
+  const priceCoverage=marketPriceCoverage({requested:roster.length,verifiedPrice:verified.length,noTrade:noTrade.length});
+  const classified=priceCoverage.classified,ratio=priceCoverage.classification_coverage;
+  return {date,scope:"AFTER_CLOSE_RESEARCH_ONLY" as const,expected_roster_count:roster.length,verified_close:verified.length,explicit_no_trade:noTrade.length,classified,ratio,actual_trade_price_coverage:priceCoverage.trade_price_coverage,classification_coverage:priceCoverage.classification_coverage,classification_eligible:priceCoverage.classification_eligible,missing,mismatched,after_close_research_eligible:priceCoverage.trade_price_eligible,intraday_eligible:false as const,decision_eligible:false as const};
 }
