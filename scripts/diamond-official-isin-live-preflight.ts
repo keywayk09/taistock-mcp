@@ -13,10 +13,14 @@ import {loadTpexCompanyMasterRelay,parseTpexMasterRelay,type TpexCompanyMeta} fr
 import {inspectMarketPriceQuality,isOrdinaryStock,rankingRows,inspectMisPriceEvidence,compareMisPriceEvidenceToCompletedSession} from "../src/v6/mis-price-identity.ts";
 import type {StableSnapshotRow,MarketSnapshot} from "../src/v6/stable-market-tools.ts";
 import {inspectMarketSnapshotDate,taipeiSnapshotDate,normalizeSnapshotDate} from "../src/v6/market-snapshot-date.ts";
+import {resolveLatestTwseTradingDate} from "../src/v6/twse-trading-calendar-on-demand.ts";
 
 // Execute the actual candidate code, not a separate parser or a previous-day
 // master relabeled as current. No secret, writer, schedule or deployment.
 const date=taipeiSnapshotDate();
+const quoteDateResolution=await resolveLatestTwseTradingDate({as_of:date});
+const quoteDate=quoteDateResolution.trading_date;
+console.log("CANDIDATE_ISIN_QUOTE_DATE_RESOLUTION",JSON.stringify(quoteDateResolution));
 
  // Independent after-close price evidence only. The existing OHLC archive
  // verifier uses this official round-lot daily endpoint. Never promote this
@@ -189,7 +193,7 @@ async function preflightRoster(market:IsinMarket,date:string){
 const quoteEvidence=new Map<IsinMarket,ReturnType<typeof inspectMisPriceEvidence>[]>();
 const candidates=await Promise.allSettled((["tse","otc"] as const).map(async market=>{
   const snapshot=await loadOfficialIsinSnapshot(market,date,preflightRoster,async roster=>{
-    const result=await loadIsinMisRows(roster);
+    const result=await loadIsinMisRows(roster,undefined,quoteDate);
     const evidence=result.rows.map(r=>inspectMisPriceEvidence(r.raw));
     quoteEvidence.set(market,evidence);
     const reasons:Record<string,number>={};
@@ -198,11 +202,13 @@ const candidates=await Promise.allSettled((["tse","otc"] as const).map(async mar
     return result;
   });
   const expected=snapshot.expected_roster_count??0;
-  const dateQuality=inspectMarketSnapshotDate(snapshot.rows,date);
+  const snapshotDateQuality=inspectMarketSnapshotDate(snapshot.rows,quoteDate);
+  const dateQuality={...snapshotDateQuality,roster_publication_date:date,official_trading_date:quoteDate,historical_session:quoteDate!==date,expected_trade_date_match:snapshotDateQuality.date_status==="EXACT_DATE",current_date_eligible:quoteDate===date&&snapshotDateQuality.date_status==="EXACT_DATE"};
   const priceQuality=inspectMarketPriceQuality(snapshot.rows,0.98,expected);
-  const ready=snapshot.errors.length===0&&expected>=ISIN_MINIMUM[market]&&snapshot.normalized_count/expected>=0.98&&dateQuality.current_date_eligible&&priceQuality.price_eligible&&priceQuality.volume_eligible;
-  console.log("CANDIDATE_ISIN_MIS",JSON.stringify({market,date,provider:snapshot.provider,expected_roster_count:expected,normalized_count:snapshot.normalized_count,raw_count:snapshot.raw_count,date_quality:dateQuality,price_quality:priceQuality,errors:snapshot.errors,fallback_errors:snapshot.fallback_errors,decision_eligible:ready}));
-  return {market,ready};
+  const historicalEvidenceReady=snapshot.errors.length===0&&expected>=ISIN_MINIMUM[market]&&snapshot.normalized_count/expected>=0.98&&dateQuality.expected_trade_date_match&&priceQuality.price_eligible&&priceQuality.volume_eligible;
+  const ready=historicalEvidenceReady&&dateQuality.current_date_eligible;
+  console.log("CANDIDATE_ISIN_MIS",JSON.stringify({market,roster_publication_date:date,quote_date:quoteDate,provider:snapshot.provider,expected_roster_count:expected,normalized_count:snapshot.normalized_count,raw_count:snapshot.raw_count,date_quality:dateQuality,price_quality:priceQuality,historical_price_evidence_eligible:historicalEvidenceReady,live_eligible:ready,errors:snapshot.errors,fallback_errors:snapshot.fallback_errors,decision_eligible:false}));
+  return {market,ready:historicalEvidenceReady,live_eligible:ready};
 }));
 for(let i=0;i<candidates.length;i++){
   const result=candidates[i];
@@ -211,6 +217,7 @@ for(let i=0;i<candidates.length;i++){
     console.log("CANDIDATE_ISIN_MIS_ERROR",market,result.reason instanceof Error?result.reason.message:String(result.reason));
     failures.push(market+":UNOBSERVABLE");
   }else if(!result.value.ready)failures.push(market+":NOT_ELIGIBLE");
+  else if(!result.value.live_eligible)console.log("CANDIDATE_ISIN_HISTORICAL_ONLY",market,JSON.stringify({quote_date:quoteDate,roster_date:date,live_eligible:false}));
 }
 const evidence=await dailyEvidence;
  if(evidence.status==="OBSERVED"){
