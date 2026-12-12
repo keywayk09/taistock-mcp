@@ -46,6 +46,7 @@ assert.equal(weekendDate.trading_date, "2026-12-11");
 assert.equal(weekendDate.date_resolution, "PREVIOUS_OFFICIAL_TRADING_DAY");
 assert.equal(weekendDate.guessed_calendar_day_substitution, false);
 assert.equal(weekendDate.calendar_sources[0].mode, "LIVE_OFFICIAL");
+calendarFetchCount = 0;
 
 resetTwseTradingCalendarCacheForTests();
 for (const [days, expected] of [
