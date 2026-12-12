@@ -5,6 +5,8 @@ on:
     paths:
       - '.github/workflows/diamond-tpex-trade-status-preflight.yml'
       - 'src/v6/tpex-trade-status.ts'
+      - 'src/v6/twse-trading-calendar-on-demand.ts'
+      - 'tests/twse-trading-calendar-on-demand.test.ts'
       - 'src/v6/mis-row-identity-recovery.ts'
       - 'scripts/diamond-tpex-status-live-preflight.ts'
 permissions:
@@ -18,5 +20,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - name: Verify official trading-date resolution including weekend
+        run: node --experimental-strip-types tests/twse-trading-calendar-on-demand.test.ts
       - name: Verify actual candidate status loader and replay missing-row integration
         run: node --experimental-strip-types scripts/diamond-tpex-status-live-preflight.ts
