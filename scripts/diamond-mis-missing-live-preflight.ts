@@ -6,9 +6,13 @@ import {normalizeMisOtcRow,inspectMarketPriceQuality} from "../src/v6/mis-price-
 import {inspectMarketSnapshotDate,taipeiSnapshotDate} from "../src/v6/market-snapshot-date.ts";
 import {marketPriceCoverage} from "../src/v6/market-price-coverage.ts";
 import {loadTpexTradeStatus} from "../src/v6/tpex-trade-status.ts";
+import {resolveLatestTwseTradingDate} from "../src/v6/twse-trading-calendar-on-demand.ts";
 
 const run=promisify(execFile);
-const date=taipeiSnapshotDate();
+const asOf=taipeiSnapshotDate();
+const dateResolution=await resolveLatestTwseTradingDate({as_of:asOf});
+const date=dateResolution.trading_date;
+console.log("CANDIDATE_MIS_DATE_RESOLUTION",JSON.stringify(dateResolution));
 // Exact 100 symbols from original run 48470477786, including its missing 4804.
 const symbols="1240 1570 1777 1815 2035 2221 2724 2751 2938 3073 3105 3115 3162 3206 3226 3264 3289 3317 3357 3402 3467 3498 3523 3551 3580 3624 3664 3693 4109 4127 4157 4174 4304 4420 4513 4541 4563 4711 4743 4804 4924 4971 5013 5211 5251 5299 5324 5356 5426 5460 5487 5516 5601 5902 6026 6121 6134 6151 6170 6187 6207 6222 6237 6263 6274 6290 6425 6474 6506 6530 6560 6584 6613 6642 6679 6708 6733 6767 6825 6859 6895 6925 6982 7642 7717 7751 7794 7828 8034 8050 8074 8088 8109 8234 8299 8409 8433 8472 8924 8936".split(" ");
 /* The list is deliberately pinned to the original 100-stock experiment.
