@@ -19,7 +19,7 @@ export function createPublishedRosterHealthReader(load:(market:IsinMarket,date:s
       }catch(e){return {market,ready:false,rows:0,source:"UNAVAILABLE",error:e instanceof Error?e.message:String(e),checked_at:new Date(now()).toISOString(),cache_status:"FRESH_READ"};}
     })();
     active.set(market,{date,promise:p});
-    try{const value=await p;if(taipeiSnapshotDate(now())===date)cache.set(market,{date,at:now(),value});return value;}
+    try{const value=await p;if(taipeiRosterSnapshotDate(now())===date)cache.set(market,{date,at:now(),value});return value;}
     finally{if(active.get(market)?.promise===p)active.delete(market);}
   }
   return async()=>{
