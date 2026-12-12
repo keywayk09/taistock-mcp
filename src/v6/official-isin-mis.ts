@@ -109,7 +109,8 @@ export function strictMisTrade(raw:Raw){
   const price=resolveMisPriceIdentity(raw);
   return price.price_status==="TRADE_VERIFIED"&&price.previous_close!==null?price:null;
 }
-export function inspectIsinMisRows(raw:Raw[],roster:MisRoster){
+export function inspectIsinMisRows(raw:Raw[],roster:MisRoster,quoteDate=roster.publication_date){
+  if(normalizeSnapshotDate(quoteDate)!==quoteDate)throw Error("ISIN_QUOTE_DATE");
   const meta=new Map(roster.rows.map(x=>[x.symbol,x]));const grouped=new Map<string,Raw[]>();const errors:string[]=[];
   for(const row of raw){
     if(isMisEmptyPlaceholder(row))continue;
@@ -121,7 +122,7 @@ export function inspectIsinMisRows(raw:Raw[],roster:MisRoster){
   for(const [symbol,list] of grouped){
     if(list.length!==1){errors.push("MIS_DUPLICATE:"+symbol);continue;}
     const row=list[0];
-    if(row.ex!==roster.market||normalizeSnapshotDate(row.d)!==roster.publication_date){errors.push("MIS_IDENTITY_OR_DATE:"+symbol);continue;}
+    if(row.ex!==roster.market||normalizeSnapshotDate(row.d)!==quoteDate){errors.push("MIS_IDENTITY_OR_DATE:"+symbol);continue;}
     rows.push({raw:row,meta:meta.get(symbol)!});
   }
   const ratio=rows.length/roster.rows.length;
@@ -140,7 +141,8 @@ export async function fetchOfficialMis(market:IsinMarket,codes:string[],timeoutM
   if(rows.some(x=>!isMisEmptyPlaceholder(x)&&!codes.includes(String(x.c??""))))throw Error("MIS_BATCH_UNREQUESTED");
   return rows;
 }
-export async function loadIsinMisRows(roster:MisRoster,load=(market:IsinMarket,codes:string[],timeout:number)=>fetchOfficialMis(market,codes,timeout)){
+export async function loadIsinMisRows(roster:MisRoster,load=(market:IsinMarket,codes:string[],timeout:number)=>fetchOfficialMis(market,codes,timeout),quoteDate=roster.publication_date){
+  if(normalizeSnapshotDate(quoteDate)!==quoteDate)throw Error("ISIN_QUOTE_DATE");
   const batches:string[][]=[];for(let i=0;i<roster.rows.length;i+=100)batches.push(roster.rows.slice(i,i+100).map(x=>x.symbol));
   if(batches.length>15)throw Error("ISIN_MIS_REQUEST_BUDGET");
   const out=await loadMisBatchesWithRecovery<Raw>(batches,ISIN_MIS_CONCURRENCY,async(codes,timeout)=>{
@@ -150,23 +152,24 @@ export async function loadIsinMisRows(roster:MisRoster,load=(market:IsinMarket,c
   });
   const raw=[...out.partialRows];const errors:string[]=[];
   out.results.forEach((r,i)=>{if(r.status==="fulfilled")raw.push(...r.value);else errors.push("MIS_BATCH_"+(i+1)+":"+String(r.reason));});
-  const quality=inspectIsinMisRows(raw,roster);
-  return {rows:quality.rows,errors:[...errors,...quality.errors],recovered:out.recovered,raw_count:raw.length,roster_count:roster.rows.length,publication_date:roster.publication_date};
+  const quality=inspectIsinMisRows(raw,roster,quoteDate);
+  return {rows:quality.rows,errors:[...errors,...quality.errors],recovered:out.recovered,raw_count:raw.length,roster_count:roster.rows.length,publication_date:roster.publication_date,quote_date:quoteDate};
 }
 
 export type IsinMisResult=Awaited<ReturnType<typeof loadIsinMisRows>>;
-export function buildIsinMisSnapshot(roster:MisRoster,result:IsinMisResult):MarketSnapshot{
+export function buildIsinMisSnapshot(roster:MisRoster,result:IsinMisResult,quoteDate=result.quote_date??roster.publication_date):MarketSnapshot{
+  if(normalizeSnapshotDate(quoteDate)!==quoteDate)throw Error("ISIN_QUOTE_DATE");
   const market=roster.market==="tse"?"TWSE":"TPEx";
   const provider=roster.source==="TWSE_DATED_COMPANY_JSON"?"TWSE_DATED_COMPANY_JSON_MIS_TSE":roster.market==="tse"?"TWSE_ISIN_MIS_TSE":"TWSE_ISIN_MIS_OTC";
   const rows:StableSnapshotRow[]=[];
   const errors=[...result.errors];
   const meta=new Map(roster.rows.map(x=>[x.symbol,x]));
   const seen=new Set<string>();
-  if(result.roster_count!==roster.rows.length||result.publication_date!==roster.publication_date)errors.push("ISIN_RESULT_IDENTITY");
+  if(result.roster_count!==roster.rows.length||result.publication_date!==roster.publication_date||(result.quote_date!=null&&result.quote_date!==quoteDate))errors.push("ISIN_RESULT_IDENTITY");
   for(const item of result.rows){
     const symbol=String(item.raw.c??"");
     const company=meta.get(symbol);
-    if(!company||seen.has(symbol)||item.raw.ex!==roster.market||normalizeSnapshotDate(item.raw.d)!==roster.publication_date){errors.push("ISIN_SNAPSHOT_IDENTITY:"+symbol);continue;}
+    if(!company||seen.has(symbol)||item.raw.ex!==roster.market||normalizeSnapshotDate(item.raw.d)!==quoteDate){errors.push("ISIN_SNAPSHOT_IDENTITY:"+symbol);continue;}
     seen.add(symbol);
     const name=String(item.raw.n??item.raw.nf??company.name).trim();
     if(!isOrdinaryStock(symbol,name)){errors.push("ISIN_SNAPSHOT_NAME:"+symbol);continue;}
@@ -184,7 +187,8 @@ export function buildIsinMisSnapshot(roster:MisRoster,result:IsinMisResult):Mark
     expected_roster_count:expected,errors,fallback_errors:result.recovered};
 }
 export async function loadOfficialIsinSnapshot(market:IsinMarket,date:string,
-  rosterLoader=loadSharedOfficialIsin,quoteLoader=loadIsinMisRows,listedLoader=loadDatedListedCompanyMaster):Promise<MarketSnapshot>{
+  rosterLoader=loadSharedOfficialIsin,quoteLoader=loadIsinMisRows,listedLoader=loadDatedListedCompanyMaster,quoteDate=date):Promise<MarketSnapshot>{
+  if(normalizeSnapshotDate(date)!==date||normalizeSnapshotDate(quoteDate)!==quoteDate)throw Error("ISIN_REQUEST_DATE");
   let roster:MisRoster;
   const diagnostics:string[]=[];
   try{roster=await rosterLoader(market,date);}
@@ -200,7 +204,7 @@ export async function loadOfficialIsinSnapshot(market:IsinMarket,date:string,
     diagnostics.push("ISIN_METADATA_"+roster.cache_status+":"+roster.cache_age_ms+"ms");
     if(roster.refresh_error)diagnostics.push(roster.refresh_error);
   }
-  const result=buildIsinMisSnapshot(roster,await quoteLoader(roster));
+  const result=buildIsinMisSnapshot(roster,await quoteLoader(roster,undefined,quoteDate),quoteDate);
   return {...result,fallback_errors:[...(result.fallback_errors??[]),...diagnostics]};
 }
 export async function selectListedIsinFallback(primary:MarketSnapshot,date:string,load:()=>Promise<MarketSnapshot>):Promise<MarketSnapshot>{
