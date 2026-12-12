@@ -3,6 +3,7 @@ import {
   resetTwseTradingCalendarCacheForTests,
   resolveTwseTradingWindowStart,
 } from "../src/v6/twse-trading-calendar-on-demand.ts";
+import { resolveLatestTwseTradingDate } from "../src/v6/twse-trading-calendar-on-demand.ts";
 
 function calendarPayload(year: number) {
   const rows: string[][] = [];
@@ -38,6 +39,13 @@ const calendarFetcher: typeof fetch = async (input) => {
     headers: { "content-type": "application/json; charset=utf-8" },
   });
 };
+
+resetTwseTradingCalendarCacheForTests();
+const weekendDate = await resolveLatestTwseTradingDate({ as_of: "2026-12-12", fetcher: calendarFetcher });
+assert.equal(weekendDate.trading_date, "2026-12-11");
+assert.equal(weekendDate.date_resolution, "PREVIOUS_OFFICIAL_TRADING_DAY");
+assert.equal(weekendDate.guessed_calendar_day_substitution, false);
+assert.equal(weekendDate.calendar_sources[0].mode, "LIVE_OFFICIAL");
 
 resetTwseTradingCalendarCacheForTests();
 for (const [days, expected] of [
