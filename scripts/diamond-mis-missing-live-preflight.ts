@@ -7,6 +7,7 @@ import {inspectMarketSnapshotDate,taipeiSnapshotDate} from "../src/v6/market-sna
 import {marketPriceCoverage} from "../src/v6/market-price-coverage.ts";
 import {loadTpexTradeStatus} from "../src/v6/tpex-trade-status.ts";
 import {resolveLatestTwseTradingDate} from "../src/v6/twse-trading-calendar-on-demand.ts";
+import {TPEX_OFFICIAL_CLOSE_URL,decodeTpexOfficialClose,parseTpexOfficialClose} from "../src/v6/tpex-official-close.ts";
 
 const run=promisify(execFile);
 const asOf=taipeiSnapshotDate();
@@ -21,6 +22,7 @@ if(symbols.length!==100||new Set(symbols).size!==100)throw Error("SAMPLE_IDENTIT
 const batches=Array.from({length:4},(_,i)=>symbols.slice(i*25,(i+1)*25));
 type Raw=Record<string,unknown>;
 const attempts:{symbols:string[];timeout_ms:number;elapsed_ms:number;rows?:number;empty?:number;error?:string}[]=[];
+const rawBySymbol=new Map<string,Raw>();
 async function load(codes:string[],timeout:number):Promise<Raw[]>{
   const start=Date.now(),entry={symbols:[...codes],timeout_ms:timeout,elapsed_ms:0} as typeof attempts[number];
   attempts.push(entry);
@@ -38,6 +40,7 @@ async function load(codes:string[],timeout:number):Promise<Raw[]>{
     // Missing keys stay absent; string/number/null values are not normalized.
     const keys=["c","ch","ex","d","t","z","pz","y","o","h","l","v","tv","a","b"] as const;
     const rawRows=body.msgArray.map((row:Raw)=>Object.fromEntries(keys.filter(k=>Object.hasOwn(row,k)).map(k=>[k,row[k]])));
+    for(const row of rawRows)if(String(row.c??"").trim())rawBySymbol.set(String(row.c).trim(),row);
     const evidence=JSON.stringify({requested:codes,received_at:new Date().toISOString(),http_status:status,body_sha256:createHash("sha256").update(stdout.slice(0,end),"utf8").digest("hex"),rows:rawRows});
     if(rawRows.length<=50 && Buffer.byteLength(evidence,"utf8")<=65536)console.log("CANDIDATE_MIS_RAW_PRICE_FIELDS",evidence);
     else console.log("CANDIDATE_MIS_RAW_PRICE_FIELDS_HOLD",JSON.stringify({requested:codes,row_count:rawRows.length,reason:"EVIDENCE_SIZE_LIMIT"}));
@@ -51,6 +54,21 @@ async function load(codes:string[],timeout:number):Promise<Raw[]>{
   }finally{entry.elapsed_ms=Date.now()-start;}
 }
 const result=await loadMisRowsWithIdentityRecovery(batches,2,load,r=>normalizeMisOtcRow(r,{symbol:String(r.c??""),name:String(r.n??r.nf??""),sector:""}),"otc",date,Date.now,loadTpexTradeStatus);
+const closeResponse=await fetch(TPEX_OFFICIAL_CLOSE_URL,{redirect:"manual",signal:AbortSignal.timeout(10_000),headers:{Accept:"text/csv,*/*","User-Agent":"taistock-mcp-stable-market/1.0"}});
+if(closeResponse.status!==200||!closeResponse.body)throw Error("TPEX_HISTORICAL_CLOSE_HTTP_"+closeResponse.status);
+const closeReader=closeResponse.body.getReader(),closeChunks:Uint8Array[]=[];let closeBytes=0;
+try{while(true){const {done,value}=await closeReader.read();if(done)break;closeBytes+=value.byteLength;if(closeBytes>4_000_000)throw Error("TPEX_HISTORICAL_CLOSE_BODY_LIMIT");closeChunks.push(value);}}
+finally{await closeReader.cancel().catch(()=>{});closeReader.releaseLock();}
+const closeRaw=new Uint8Array(closeBytes);let closeOffset=0;for(const chunk of closeChunks){closeRaw.set(chunk,closeOffset);closeOffset+=chunk.byteLength;}
+const closeEvidence=parseTpexOfficialClose(decodeTpexOfficialClose(closeRaw),date,symbols);
+const misVerified=new Set(result.rows.filter(r=>r.price_status==="TRADE_VERIFIED").map(r=>r.symbol));
+const officialCloseVerified=new Set(closeEvidence.rows.filter(r=>r.status==="CLOSE_VERIFIED").map(r=>r.symbol));
+const suspendedSet=new Set(result.official_suspended_missing);
+const eligiblePriceDenominator=symbols.length-suspendedSet.size;
+const historicalPriceSymbols=new Set([...misVerified,...officialCloseVerified].filter(s=>!suspendedSet.has(s)));
+const historicalPriceCoverage=eligiblePriceDenominator?historicalPriceSymbols.size/eligiblePriceDenominator:0;
+const misUnknown=result.rows.filter(r=>!misVerified.has(r.symbol)).map(r=>({symbol:r.symbol,mis_price_status:r.price_status,mis_z:String(rawBySymbol.get(r.symbol)?.z??""),mis_volume:rawBySymbol.get(r.symbol)?.v??null,official_close:closeEvidence.rows.find(c=>c.symbol===r.symbol)?.close??null,official_close_status:closeEvidence.rows.find(c=>c.symbol===r.symbol)?.status??"MISSING"}));
+const historicalPriceEvidenceReady=historicalPriceCoverage>=0.98;
 const dateQuality=inspectMarketSnapshotDate(result.rows,date);
 const priceQuality=inspectMarketPriceQuality(result.rows);
 const ratio=result.rows.length/symbols.length;
@@ -59,5 +77,5 @@ const priceCoverage=marketPriceCoverage({requested:symbols.length,verifiedPrice:
 const coverageReady=result.errors.length===0&&ratio>=0.98&&dateQuality.current_date_eligible&&volumeCount/symbols.length>=0.98;
 const priceReady=coverageReady&&priceCoverage.trade_price_eligible;
 console.log("CANDIDATE_MIS_ATTEMPTS",JSON.stringify(attempts));
-console.log("CANDIDATE_MIS_RECOVERY",JSON.stringify({date,requested:symbols.length,accepted:result.rows.length,ratio,raw_count:result.raw_count,calls:result.calls,remaining:result.remaining,errors:result.errors,diagnostics:result.fallback_errors,date_quality:dateQuality,price_quality:priceQuality,price_ratio_of_requested:priceCoverage.trade_price_coverage,trade_price_coverage:priceCoverage.trade_price_coverage,classification_coverage:priceCoverage.classification_coverage,price_coverage_counts:{verified_trade_price:priceCoverage.verified_price,no_trade:priceCoverage.no_trade,classified:priceCoverage.classified},volume_ratio_of_requested:volumeCount/symbols.length,coverage_eligible:coverageReady,price_eligible:priceReady,missing_4804:result.remaining.includes("4804"),official_suspended_missing:result.official_suspended_missing,unknown_missing:result.unknown_missing,trade_status_date:result.trade_status_date,scope:"100 fixed symbols; actual candidate logic via GitHub runner, not Worker deployment"}));
-if(!coverageReady||!priceReady)process.exitCode=1;
+console.log("CANDIDATE_MIS_RECOVERY",JSON.stringify({date,requested:symbols.length,accepted:result.rows.length,ratio,raw_count:result.raw_count,calls:result.calls,remaining:result.remaining,errors:result.errors,diagnostics:result.fallback_errors,date_quality:dateQuality,price_quality:priceQuality,price_ratio_of_requested:priceCoverage.trade_price_coverage,trade_price_coverage:priceCoverage.trade_price_coverage,classification_coverage:priceCoverage.classification_coverage,price_coverage_counts:{verified_trade_price:priceCoverage.verified_price,no_trade:priceCoverage.no_trade,classified:priceCoverage.classified},volume_ratio_of_requested:volumeCount/symbols.length,coverage_eligible:coverageReady,live_price_eligible:priceReady,official_close_sha256:createHash("sha256").update(closeRaw).digest("hex"),official_close_source:TPEX_OFFICIAL_CLOSE_URL,official_close_date:closeEvidence.date,official_close_verified:closeEvidence.verified_close,official_close_no_trade:closeEvidence.explicit_no_trade.length,official_close_missing:closeEvidence.missing,official_close_invalid:closeEvidence.invalid,historical_price_denominator:eligiblePriceDenominator,historical_price_verified:historicalPriceSymbols.size,historical_price_coverage:historicalPriceCoverage,historical_price_evidence_eligible:historicalPriceEvidenceReady,historical_price_scope:"EXPLICIT_COMPLETED_SESSION_ONLY; not live eligibility",mis_unknown_symbol_evidence:misUnknown,missing_4804:result.remaining.includes("4804"),official_suspended_missing:result.official_suspended_missing,unknown_missing:result.unknown_missing,trade_status_date:result.trade_status_date,scope:"100 fixed symbols; actual MIS + official historical TPEx completed-session prices; no Worker deployment"}));
+if(!coverageReady||!historicalPriceEvidenceReady)process.exitCode=1;
