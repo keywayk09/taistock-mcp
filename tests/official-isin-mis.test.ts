@@ -16,6 +16,10 @@ const row={c:"5347",ex:"otc",d:"20261210",z:"102",y:"100",o:"101",h:"103",l:"99"
 assert.equal(strictMisTrade(row)?.trade_volume,12000);
 for(const bad of [{z:"-"},{z:"98"},{v:"0"},{y:"-"},{z:"-",pz:"102"}])assert.equal(strictMisTrade({...row,...bad}),null);
 assert.equal(inspectIsinMisRows([row,{...row,c:"6488"}],roster).ratio,1);
+const historicalMis=await loadIsinMisRows(roster,async(m,c)=>c.map(x=>({...row,c:x,ex:m,d:"20261209"})),"2026-12-09");
+assert.equal(historicalMis.rows.length,2);assert.deepEqual(historicalMis.errors,[]);
+assert.equal(buildIsinMisSnapshot(roster,historicalMis).rows[0].last_updated?.startsWith("20261209"),true);
+assert.match(inspectIsinMisRows([{...row,d:"20261209"}],roster).errors.join(","),/IDENTITY_OR_DATE/);
 assert.match(inspectIsinMisRows([row,row],roster).errors.join(","),/DUPLICATE/);
 assert.match(inspectIsinMisRows([row,{...row,c:"6488",d:"20261209"}],roster).errors.join(","),/IDENTITY_OR_DATE/);
 assert.match(inspectIsinMisRows([row,{...row,c:"9999"}],roster).errors.join(","),/UNREQUESTED/);
