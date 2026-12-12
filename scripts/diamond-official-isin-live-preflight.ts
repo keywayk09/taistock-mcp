@@ -200,7 +200,7 @@ const candidates=await Promise.allSettled((["tse","otc"] as const).map(async mar
     for(const r of evidence)reasons[r.reason]=(reasons[r.reason]??0)+1;
     console.log("MIS_PRICE_EVIDENCE_CAUSES",JSON.stringify({market,date,expected:roster.rows.length,observed:evidence.length,missing:roster.rows.length-evidence.length,reasons,unknown_sample:evidence.filter(r=>r.reason!=="VERIFIED"&&r.reason!=="NO_TRADE").slice(0,12),pz_used_as_trade:false,additional_quote_requests:0}));
     return result;
-  });
+  },undefined,quoteDate);
   const expected=snapshot.expected_roster_count??0;
   const snapshotDateQuality=inspectMarketSnapshotDate(snapshot.rows,quoteDate);
   const dateQuality={...snapshotDateQuality,roster_publication_date:date,official_trading_date:quoteDate,historical_session:quoteDate!==date,expected_trade_date_match:snapshotDateQuality.date_status==="EXACT_DATE",current_date_eligible:quoteDate===date&&snapshotDateQuality.date_status==="EXACT_DATE"};
