@@ -44,12 +44,29 @@ export function parseTpexCompanyMasterJson(body:unknown,expectedDate:string,mini
   if(rows.size<minimum)throw Error("TPEX_MASTER_JSON_COVERAGE:"+rows.size+"/"+minimum);
   return [...rows.values()];
 }
+function isAllowedTpexMasterUrl(url:URL){
+  return url.protocol==="https:"&&(url.hostname==="tpex.org.tw"||url.hostname.endsWith(".tpex.org.tw"))&&url.username===""&&url.password===""&&(url.port===""||url.port==="443");
+}
+
 export async function loadTpexCompanyMasterJson(expectedDate=taipeiSnapshotDate(),fetcher:typeof fetch=fetch,timeoutMs=4_000){
-  const response=await fetcher(TPEX_COMPANY_MASTER_JSON,{
-    redirect:"manual",signal:AbortSignal.timeout(timeoutMs),
-    headers:{Accept:"application/json","Accept-Language":"zh-TW,zh;q=0.9","User-Agent":"taistock-mcp-stable-market/1.0"},
-  });
+  const headers={Accept:"application/json","Accept-Language":"zh-TW,zh;q=0.9","User-Agent":"taistock-mcp-stable-market/1.0"};
+  const signal=AbortSignal.timeout(timeoutMs);
+  let currentUrl=new URL(TPEX_COMPANY_MASTER_JSON);
+  let response:Response;
+  for(let redirects=0;;redirects++){
+    if(!isAllowedTpexMasterUrl(currentUrl))throw Error("TPEX_MASTER_JSON_REDIRECT_ORIGIN_REJECTED");
+    response=await fetcher(currentUrl,{redirect:"manual",signal,headers});
+    if(response.status<300||response.status>=400)break;
+    if(redirects>=2)throw Error("TPEX_MASTER_JSON_REDIRECT_LIMIT");
+    const location=response.headers.get("location");
+    if(!location)throw Error("TPEX_MASTER_JSON_REDIRECT_LOCATION_MISSING");
+    const nextUrl=new URL(location,currentUrl);
+    if(!isAllowedTpexMasterUrl(nextUrl))throw Error("TPEX_MASTER_JSON_REDIRECT_ORIGIN_REJECTED");
+    currentUrl=nextUrl;
+  }
   if(!response.ok)throw Error("TPEX_MASTER_JSON_HTTP_"+response.status);
+  const finalUrl=new URL(response.url||currentUrl.href);
+  if(!isAllowedTpexMasterUrl(finalUrl))throw Error("TPEX_MASTER_JSON_REDIRECT_ORIGIN_REJECTED");
   return parseTpexCompanyMasterJson(await response.json(),expectedDate);
 }
 export async function loadTpexCompanyMasterWithFallback<T>(primary:()=>Promise<T[]>,fallback:()=>Promise<T[]>,minimum:number,relay?:()=>Promise<T[]>){

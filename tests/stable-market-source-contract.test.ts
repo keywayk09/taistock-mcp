@@ -776,3 +776,37 @@ import {createCompletedSessionLoader,optionalCompletedSessionRanking} from "../s
  assert.match(stable,/full_market_usable:results.length===2&&results.every\(row=>row.decision_eligible\)/);
 }
 console.log("Automatic isolated completed-session display, same-date single flight, cache and failure cooldown: PASS");
+
+import {loadTpexCompanyMasterJson} from "../src/v6/tpex-company-master-recovery.ts";
+{
+ const date="2026-12-11";
+ const rows=Array.from({length:900},(_,i)=>({Date:"1151211",SecuritiesCompanyCode:String(1000+i),CompanyAbbreviation:"fixture",SecuritiesIndustryCode:"24"}));
+ const calls:{url:string;redirect:string|undefined}[]=[];
+ const followed:typeof fetch=async(input,init)=>{
+  calls.push({url:String(input),redirect:init?.redirect});
+  if(calls.length===1)return new Response("",{status:302,headers:{location:"/openapi/v1/mopsfin_t187ap03_O?source=official"}});
+  return Response.json(rows);
+ };
+ assert.equal((await loadTpexCompanyMasterJson(date,followed)).length,900);
+ assert.equal(calls.length,2);
+ assert.equal(calls[0].url,TPEX_COMPANY_MASTER_JSON);
+ assert.equal(calls[1].url,"https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap03_O?source=official");
+ assert.deepEqual(calls.map(x=>x.redirect),["manual","manual"]);
+ let externalCalls=0;
+ const external:typeof fetch=async(_input,init)=>{externalCalls++;assert.equal(init?.redirect,"manual");return new Response("",{status:302,headers:{location:"https://example.com/collect"}});};
+ await assert.rejects(loadTpexCompanyMasterJson(date,external),/REDIRECT_ORIGIN_REJECTED/);
+ assert.equal(externalCalls,1);
+ let httpCalls=0;
+ const insecure:typeof fetch=async()=>{httpCalls++;return new Response("",{status:302,headers:{location:"http://www.tpex.org.tw/unsafe"}});};
+ await assert.rejects(loadTpexCompanyMasterJson(date,insecure),/REDIRECT_ORIGIN_REJECTED/);
+ assert.equal(httpCalls,1);
+ let loopCalls=0;
+ const loop:typeof fetch=async(input)=>{
+  loopCalls++;
+  const url=new URL(String(input));
+  return new Response("",{status:302,headers:{location:"/loop"+loopCalls}});
+ };
+ await assert.rejects(loadTpexCompanyMasterJson(date,loop),/REDIRECT_LIMIT/);
+ assert.equal(loopCalls,3);
+}
+console.log("TPEx official master safe HTTPS same-origin redirect, hop limit and external redirect rejection: PASS");
