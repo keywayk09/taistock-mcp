@@ -1,9 +1,13 @@
 import {loadTpexTradeStatus} from "../src/v6/tpex-trade-status.ts";
 import {taipeiSnapshotDate} from "../src/v6/market-snapshot-date.ts";
+import {resolveLatestTwseTradingDate} from "../src/v6/twse-trading-calendar-on-demand.ts";
 import {loadMisRowsWithIdentityRecovery} from "../src/v6/mis-row-identity-recovery.ts";
 import {normalizeMisOtcRow} from "../src/v6/mis-price-identity.ts";
-const date=taipeiSnapshotDate();
+const asOf=taipeiSnapshotDate();
+const dateResolution=await resolveLatestTwseTradingDate({as_of:asOf});
+const date=dateResolution.trading_date;
 const evidence=await loadTpexTradeStatus(date);
+console.log("CANDIDATE_TPEX_DATE_RESOLUTION",JSON.stringify(dateResolution));
 console.log("CANDIDATE_TPEX_STATUS",JSON.stringify(evidence));
 if(!evidence.suspended.includes("4804"))throw Error("4804_NOT_CURRENTLY_CONFIRMED_SUSPENDED");
 // Actual official status + captured missing-row shape replay, not live MIS.
