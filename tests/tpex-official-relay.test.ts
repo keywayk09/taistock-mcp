@@ -425,3 +425,4 @@ console.log("TPEx watchdog partial exact-date publication and monotonic retentio
 }
 
 import "./official-isin-roster-release.test.ts";
+import "./official-isin-mis.test.ts";

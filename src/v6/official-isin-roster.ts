@@ -12,7 +12,7 @@ const labels={tse:new Set(["上市","上市臺灣創新板","創新板","上市�
 function cell(v:string){
   return v.replace(/<[^>]*>/g," ").replace(/&nbsp;|&#160;|&#xA0;/gi," ").replace(/&amp;/g,"&").replace(/\s+/g," ").trim();
 }
-const ordinary=(code:string,name:string)=>/^[1-9]\d{3}$/.test(code)&&!!name&&!/(ETF|ETN|指數|債券|債|權證|正2|反1|槓桿|特別股)/i.test(name);
+export const ordinary=(code:string,name:string)=>/^[1-9]\d{3}$/.test(code)&&!!name&&!/(ETF|ETN|指數|債券|債|權證|正2|反1|槓桿|特別股)/i.test(name);
 export function parseOfficialIsin(html:string,market:IsinMarket,date:string,minimum:number=ISIN_MINIMUM[market]):IsinRoster{
   if(!html||html.length>ISIN_MAX_BYTES)throw Error("ISIN_BODY_LIMIT");
   const dates=new Set([...cell(html).matchAll(/(?:最近更新日期|更新日期)\s*[:：]?\s*(\d{4}\/\d{1,2}\/\d{1,2})/g)].map(x=>{
@@ -41,7 +41,7 @@ export function parseOfficialIsin(html:string,market:IsinMarket,date:string,mini
   if(rows.size<minimum)throw Error("ISIN_COVERAGE:"+rows.size+"/"+minimum);
   return {market,publication_date:date,rows:[...rows.values()].sort((a,b)=>a.symbol.localeCompare(b.symbol)),source:"OFFICIAL_HTML"};
 }
-async function boundedBody(res:Response,limit:number){
+export async function boundedBody(res:Response,limit:number){
   if(!res.ok)throw Error("ISIN_HTTP_"+res.status);
   if(!res.body)throw Error("ISIN_EMPTY_BODY");
   const reader=res.body.getReader();const chunks:Uint8Array[]=[];let size=0;
@@ -65,7 +65,7 @@ export const ISIN_RELAY_ROOT="https://raw.githubusercontent.com/keywayk09/taisto
 export const ISIN_RELAY_SCHEMA="TWSE_ISIN_ROSTER_RELAY_V1";
 const endpointFor=(market:IsinMarket)=>ISIN_ROOT+(market==="tse"?"2":"4");
 const sha256=async(payload:string)=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(payload)))).map(x=>x.toString(16).padStart(2,"0")).join("");
-function validateCompactRows(value:unknown,market:IsinMarket,date:string,minimum:number):IsinCompany[]{
+export function validateCompactRows(value:unknown,market:IsinMarket,date:string,minimum:number):IsinCompany[]{
   if(!Array.isArray(value)||value.length<minimum||value.length>1500)throw Error("ISIN_RELAY_COVERAGE");
   const ids=new Set<string>(),isins=new Set<string>();
   for(const row of value){

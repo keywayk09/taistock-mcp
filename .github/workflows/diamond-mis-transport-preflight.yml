@@ -1,0 +1,31 @@
+name: Diamond MIS transport bounded comparison
+# Original comparison and exact 4804 failure retained in runs 48470477786,
+# 48470631375, 48471336044. Execute the candidate recovery code this time.
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/diamond-mis-transport-preflight.yml'
+      - 'scripts/diamond-mis-missing-live-preflight.ts'
+      - 'src/v6/mis-row-identity-recovery.ts'
+      - 'src/v6/twse-trading-calendar-on-demand.ts'
+      - 'tests/twse-trading-calendar-on-demand.test.ts'
+      - 'src/v6/tpex-official-close.ts'
+      - 'scripts/diamond-tpex-close-live-preflight.ts'
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify official trading-date resolution including weekend
+        run: node --experimental-strip-types tests/twse-trading-calendar-on-demand.test.ts
+      - name: Execute actual candidate on original fixed 100-symbol sample
+        run: node --experimental-strip-types scripts/diamond-mis-missing-live-preflight.ts
+      - name: Assess official after-close dataset independently (never live-price eligibility)
+        if: ${{ always() }}
+        run: node --experimental-strip-types scripts/diamond-tpex-close-live-preflight.ts

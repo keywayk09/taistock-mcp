@@ -5,10 +5,20 @@ on:
     paths:
       - '.github/workflows/diamond-tpex-master-live-preflight.yml'
       - 'scripts/capture-tpex-company-master-relay.py'
+      - 'scripts/diamond-official-isin-live-preflight.ts'
+      - 'scripts/diamond-tdcc-roster-preflight.py'
+      - 'scripts/capture-official-isin-relay.ts'
       - 'src/v6/tpex-company-master-recovery.ts'
+      - 'src/v6/official-isin-mis.ts'
+      - 'src/v6/tpex-official-daily-snapshot.ts'
+      - 'src/v6/tpex-official-close.ts'
+      - 'src/v6/mis-price-identity.ts'
+      - 'src/v6/mis-batch-recovery.ts'
+      - 'src/v6/stable-market-tools.ts'
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   live-master:
@@ -16,73 +26,121 @@ jobs:
     timeout-minutes: 3
     steps:
       - uses: actions/checkout@v4
-      - name: Verify existing fixture and inspect live official sources
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Read deployed Worker published roster evidence (independent of quote eligibility)
+        run: |
+          node --experimental-strip-types --input-type=module <<'JS'
+          import assert from "node:assert/strict";
+          import {taipeiSnapshotDate} from "./src/v6/market-snapshot-date.ts";
+          import {ISIN_MINIMUM} from "./src/v6/official-isin-roster.ts";
+          const expected=taipeiSnapshotDate();
+          try{
+            const res=await fetch("https://taistock-mcp.keywayk09.workers.dev/health/market-roster",{redirect:"manual",signal:AbortSignal.timeout(12_000)});
+            const receipt=await res.json();
+            console.log("DEPLOYED_ROSTER_READBACK",JSON.stringify({http_status:res.status,...receipt}));
+            assert.equal(receipt.date,expected);
+            assert.equal(receipt.scope,"IDENTITY_METADATA_ONLY");
+            assert.equal(receipt.decision_eligible,false);
+            assert.equal(receipt.price_eligible,false);
+            assert.equal(receipt.markets.length,2);
+            assert.deepEqual(receipt.markets.map(x=>x.market),["tse","otc"]);
+            for(const market of receipt.markets){
+              if(market.ready){assert.equal(market.source,"VERIFIED_RELAY");assert.ok(market.rows>=ISIN_MINIMUM[market.market]);}
+              else{assert.equal(market.source,"UNAVAILABLE");assert.equal(market.rows,0);}
+            }
+            const ready=receipt.markets.every(m=>m.ready);
+            assert.equal(receipt.ready,ready);
+            assert.equal(res.status,ready?200:503);
+            assert.equal(receipt.status,ready?"READY":receipt.markets.some(m=>m.ready)?"PARTIAL":"UNAVAILABLE");
+            console.log("DEPLOYED_ROSTER_CONTRACT_PASS",JSON.stringify({ready,market_ready:receipt.markets.map(m=>({market:m.market,ready:m.ready,rows:m.rows,cache_status:m.cache_status})),cold_isolate_proven:false}));
+          }catch(e){console.log("DEPLOYED_ROSTER_CONTRACT_UNVERIFIED",String(e));process.exitCode=1;}
+          JS
+      - name: Verify original writer and candidate branch fixtures
         run: |
           set -euo pipefail
           python3 scripts/capture-tpex-company-master-relay.py --self-test
-          python3 - <<'PY'
-          import collections, csv, datetime as dt, importlib.util, io, json, pathlib, re, urllib.request
-          from zoneinfo import ZoneInfo
-          spec = importlib.util.spec_from_file_location('master', 'scripts/capture-tpex-company-master-relay.py')
-          master = importlib.util.module_from_spec(spec)
-          spec.loader.exec_module(master)
-          day = dt.datetime.now(ZoneInfo('Asia/Taipei')).date()
-          expected = f'{day.year-1911}{day.month:02d}{day.day:02d}'
-          raw = {}
-          for label, url in [('JSON',master.JSON_URL),('CSV',master.CSV_URL)]:
-              try:
-                  body = master.read(url)
-                  rows = json.loads(body) if label == 'JSON' else list(csv.DictReader(io.StringIO(body)))
-                  if not isinstance(rows,list) or not rows: raise ValueError('EMPTY_OR_SCHEMA')
-                  date_key = 'Date' if label == 'JSON' else '出表日期'
-                  id_key = 'SecuritiesCompanyCode' if label == 'JSON' else '公司代號'
-                  name_key = 'CompanyAbbreviation' if label == 'JSON' else '公司簡稱'
-                  dates = collections.Counter(str(r.get(date_key,'')).strip() for r in rows)
-                  ids = [str(r.get(id_key,'')).strip() for r in rows if master.ordinary(str(r.get(id_key,'')).strip(),str(r.get(name_key,'')).strip())]
-                  print('MASTER_PROBE',label,json.dumps({'rows':len(rows),'ordinary_count':len(ids),'unique':len(set(ids)),'dates':dict(dates),'expected':expected,'date_field_present':date_key in rows[0]},ensure_ascii=False,sort_keys=True))
-                  raw[label] = rows
-              except Exception as e:
-                  print('MASTER_PROBE_ERROR', label, type(e).__name__, str(e)[:200])
-          if len(raw)==2:
-              try:
-                  e = master.make_envelope(raw['JSON'],raw['CSV'],day)
-                  print('EXISTING_ENVELOPE_PASS',e['source_date'],e['row_count'],e['sha256'])
-              except Exception as e:
-                  print('EXISTING_ENVELOPE_REJECTED',type(e).__name__,str(e)[:200])
-          else:
-              print('EXISTING_ENVELOPE_UNOBSERVABLE')
-          # Independent readback of the existing writer's published evidence.
-          failures = []
-          try:
-              import hashlib
-              url = 'https://raw.githubusercontent.com/keywayk09/taistock-mcp/market-data-relay/data/market-data/tpex-relay/'+day.isoformat()+'/company-master-v1.json'
-              published = json.loads(master.read(url))
-              computed = hashlib.sha256(published['payload'].encode()).hexdigest()
-              valid = master.valid(published,day)
-              print('PUBLISHED_MASTER',json.dumps({'date':published.get('source_date'),'rows':published.get('row_count'),'sha256':computed,'declared_sha256':published.get('sha256'),'valid':valid},sort_keys=True))
-              if not valid: failures.append('PUBLISHED_MASTER_INVALID')
-          except Exception as e:
-              print('PUBLISHED_MASTER_ERROR',type(e).__name__,str(e)[:200])
-              failures.append('PUBLISHED_MASTER_UNOBSERVABLE')
-          for endpoint in ('/health','/health/full-market'):
-              try:
-                  import urllib.error
-                  req = urllib.request.Request('https://taistock-mcp.keywayk09.workers.dev'+endpoint,headers={'User-Agent':'taistock-mcp-read-only-preflight/1.0','Accept':'application/json'})
-                  try:
-                      response = urllib.request.urlopen(req,timeout=45)
-                  except urllib.error.HTTPError as error:
-                      response = error
-                  with response:
-                      code = response.code
-                      body = json.load(response)
-                  print('LIVE_HEALTH',endpoint,code,json.dumps({'status':body.get('status'),'usable':body.get('usable'),'listed':body.get('listed'),'otc':body.get('otc'),'date_quality':body.get('date_quality')},ensure_ascii=False))
-                  valid = code == 200 and body.get('status') == 'ok'
-                  if endpoint == '/health/full-market':
-                      valid = valid and body.get('usable') is True and body.get('source_contract') == 'tw-full-market-source-contract/v1.0.0' and (body.get('listed') or {}).get('rows',0)>=400 and (body.get('otc') or {}).get('rows',0)>=250 and not (body.get('listed') or {}).get('errors') and not (body.get('otc') or {}).get('errors')
-                  if not valid: failures.append('LIVE_HEALTH_FAILED '+endpoint)
-              except Exception as e:
-                  print('LIVE_HEALTH_ERROR',endpoint,type(e).__name__,str(e)[:200])
-                  failures.append('LIVE_HEALTH_UNOBSERVABLE '+endpoint)
-          print('RECOVERY_GATE',json.dumps(failures))
-          if failures: raise SystemExit(1)
-          PY
+          node --experimental-strip-types tests/official-isin-mis.test.ts
+      - name: Discover independent official TDCC roster (diagnostic only)
+        env:
+          DIAMOND_TDCC_RESEARCH_FILE: ${{ runner.temp }}/diamond-tdcc-research.json
+        run: python3 scripts/diamond-tdcc-roster-preflight.py
+      - name: Pin Taipei date and verify included cache capacity
+        id: capacity
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PUBLIC_REPO: ${{ github.event.repository.private == false }}
+        run: |
+          set -euo pipefail
+          day=$(TZ=Asia/Taipei date +%F)
+          echo "date=$day" >> "$GITHUB_OUTPUT"
+          echo "enabled=false" >> "$GITHUB_OUTPUT"
+          if [ "$PUBLIC_REPO" != true ]; then exit 0; fi
+          usage=$(curl -fsS --max-time 5 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/$REPO/actions/cache/usage" || true)
+          if printf '%s' "$usage" | python3 -c 'import json,sys; n=json.load(sys.stdin).get("active_caches_size_in_bytes");sys.exit(0 if type(n) is int and 0<=n<=9000000000 else 1)' 2>/dev/null; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+            echo "PR_ROSTER_CACHE_CAPACITY_OK"
+          else
+            echo "PR_ROSTER_CACHE_CAPACITY_UNVERIFIED_OR_LIMITED; skip persistent cache"
+          fi
+      - uses: actions/cache/restore@v4
+        id: tse_cache
+        if: steps.capacity.outputs.enabled == 'true'
+        with:
+          path: ${{ runner.temp }}/diamond-isin-pr/${{ steps.capacity.outputs.date }}/isin-tse-v1.json
+          key: diamond-pr-roster-v1-${{ github.event.pull_request.number }}-${{ steps.capacity.outputs.date }}-tse
+      - uses: actions/cache/restore@v4
+        id: otc_cache
+        if: steps.capacity.outputs.enabled == 'true'
+        with:
+          path: ${{ runner.temp }}/diamond-isin-pr/${{ steps.capacity.outputs.date }}/isin-otc-v1.json
+          key: diamond-pr-roster-v1-${{ github.event.pull_request.number }}-${{ steps.capacity.outputs.date }}-otc
+      - name: Verify both actual candidate market paths and record deployed baseline
+        env:
+          DIAMOND_ISIN_PR_CACHE: ${{ steps.capacity.outputs.enabled == 'true' && '1' || '0' }}
+          DIAMOND_ISIN_PR_ROOT: ${{ runner.temp }}/diamond-isin-pr
+          DIAMOND_ISIN_PR_DATE: ${{ steps.capacity.outputs.date }}
+          DIAMOND_TDCC_RESEARCH_FILE: ${{ runner.temp }}/diamond-tdcc-research.json
+        run: node --experimental-strip-types scripts/diamond-official-isin-live-preflight.ts
+      - name: Revalidate public exact-date cache bytes before save
+        id: verified
+        if: always() && steps.capacity.outputs.enabled == 'true'
+        shell: bash
+        env:
+          ROSTER_ROOT: ${{ runner.temp }}/diamond-isin-pr
+          ROSTER_DATE: ${{ steps.capacity.outputs.date }}
+        run: |
+          node --experimental-strip-types --input-type=module <<'JS'
+          import {appendFile} from 'node:fs/promises';
+          import {join} from 'node:path';
+          import {inspectPrIsinCache} from './scripts/pr-isin-cache.ts';
+          for(const market of ['tse','otc']){
+            try{
+              const file=join(process.env.ROSTER_ROOT,process.env.ROSTER_DATE,'isin-'+market+'-v1.json');
+              const result=await inspectPrIsinCache(file,market,process.env.ROSTER_DATE);
+              if(result.status==='NOT_PRESENT'){
+                await appendFile(process.env.GITHUB_OUTPUT,market+'=false\n');
+                console.log('PR_ROSTER_CACHE_NOT_PRESENT',market,'verified source path did not require fallback cache');
+              }else{
+                await appendFile(process.env.GITHUB_OUTPUT,market+'=true\n');
+                console.log('PR_ROSTER_CACHE_SAVE_ELIGIBLE',market,result.roster.rows.length,result.size);
+              }
+            }catch(e){
+              await appendFile(process.env.GITHUB_OUTPUT,market+'=false\n');
+              console.log('PR_ROSTER_CACHE_SAVE_REJECTED',market,String(e));
+            }
+          }
+          JS
+      - uses: actions/cache/save@v4
+        if: always() && steps.capacity.outputs.enabled == 'true' && steps.verified.outputs.tse == 'true' && steps.tse_cache.outputs.cache-hit != 'true'
+        with:
+          path: ${{ runner.temp }}/diamond-isin-pr/${{ steps.capacity.outputs.date }}/isin-tse-v1.json
+          key: ${{ steps.tse_cache.outputs.cache-primary-key }}
+      - uses: actions/cache/save@v4
+        if: always() && steps.capacity.outputs.enabled == 'true' && steps.verified.outputs.otc == 'true' && steps.otc_cache.outputs.cache-hit != 'true'
+        with:
+          path: ${{ runner.temp }}/diamond-isin-pr/${{ steps.capacity.outputs.date }}/isin-otc-v1.json
+          key: ${{ steps.otc_cache.outputs.cache-primary-key }}

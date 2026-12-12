@@ -14,7 +14,9 @@ assert.match(stable, /mopsfin\.twse\.com\.tw\/opendata\/t187ap03_O\.csv/);
 assert.match(stable, /mis\.twse\.com\.tw\/stock\/api\/getStockInfo\.jsp/);
 assert.match(stable, /MOPSFIN_COMPANY_MASTER_MIS_OTC/);
 assert.match(stable, /const MIS_MAX_CONCURRENCY = 5/);
-assert.match(stable, /loadMisBatchesWithRecovery<Obj>\(batches,MIS_MAX_CONCURRENCY,fetchMisOtcBatch\)/);
+assert.match(stable, /loadMisRowsWithIdentityRecovery<Obj,StableSnapshotRow>\(batches,MIS_MAX_CONCURRENCY,fetchMisOtcBatch/);
+const misRowRecoverySource=readFileSync("src/v6/mis-row-identity-recovery.ts","utf8");
+assert.match(misRowRecoverySource,/loadMisBatchesWithRecovery<T>\(batches,concurrency,checked\)/);
 assert.match(stable, /const MIN_TPEX_COMPLETENESS_RATIO = 0\.98/);
 assert.match(stable, /completenessRatio < MIN_TPEX_COMPLETENESS_RATIO/);
 assert.match(stable, /twse\.errors\.length === 0/);
@@ -102,7 +104,7 @@ console.log("TPEx bounded retry and source error retention: PASS");
 
 
 import { resolveScopedMarketRankings } from "../src/v6/scoped-market-ranking.ts";
-assert.match(stable, /resolveScopedMarketRankings\(markets, MIN_COVERAGE, async market=>\{\s*const snapshot=await loader\(market\);\s*qualityByMarket.set\(market,inspectMarketPriceQuality\(snapshot.rows\)\);\s*return snapshot;/);
+assert.match(stable, /resolveScopedMarketRankings\(markets, MIN_COVERAGE, async market=>\{\s*const snapshot=await loader\(market\);\s*qualityByMarket.set\(market,inspectMarketPriceQuality\(snapshot.rows,0\.98,snapshot.expected_roster_count\)\);\s*return snapshot;/);
 assert.match(stable, /await loadScopedMarketRankings\(markets, ranking, top_n\)/);
 {
   const calls: string[] = [];
@@ -341,7 +343,7 @@ console.log("MIS targeted failed-batch recovery, concurrency bound and broad out
   });
   assert.equal(broadCalls,9);assert.equal(broad.recovered.length,0);
 }
-assert.match(stable,/const raw: Obj\[\] = \[\.\.\.partialRows\]/);
+assert.match(misRowRecoverySource,/const raw:T\[\]=\[\.\.\.partialRows\]/);
 console.log("MIS five-failure split recovery, partial preservation and bounded outage: PASS");
 
 
@@ -488,3 +490,323 @@ assert.match(misPriceSource,/const candidate=positive\(raw.z\)/);
 assert.match(stable,/normalizeMisOtcRow\(item,\s*fallback\)/);
 assert.match(stable,/RANKING_METRIC_COVERAGE_INCOMPLETE/);
 console.log("MIS observed missing trade prices, retained volume and independent coverage gates: PASS");
+
+import {createTpexMasterSessionLoader,MASTER_FRESH_MS,MASTER_MAX_AGE_MS,MASTER_RECOVERY_COOLDOWN_MS} from "../src/v6/tpex-company-master-recovery.ts";
+{
+  const initial=Date.parse("2026-12-10T11:00:00+08:00");
+  const metadata=Array.from({length:900},(_,i)=>({symbol:String(1000+i),name:"Company"+i,sector:"24"}));
+  const master={rows:metadata,source:"MOPSFIN" as const,primary_error:null};
+  const outage="MOPSFIN TPEx company master unavailable: The operation was aborted due to timeout; official relay: TPEX_MASTER_RELAY_HTTP_404; official fallback: TPEX_MASTER_JSON_HTTP_302";
+  const productionCsv503="MOPSFIN TPEx company master unavailable: MOPSFIN TPEx company CSV HTTP 503: upstream unavailable; official relay: TPEX_MASTER_RELAY_HTTP_404; official fallback: TPEX_MASTER_JSON_HTTP_302";
+  let clock=initial,calls=0,mode:"ok"|"transport"|"identity"="ok";
+  const read=createTpexMasterSessionLoader(async date=>{
+    calls++;assert.match(date,/2026-12-1[01]/);
+    if(mode==="transport")throw Error(outage);
+    if(mode==="identity")throw Error("MOPSFIN TPEx company master unavailable: timeout; official relay: TPEX_MASTER_RELAY_SHA_MISMATCH; official fallback: TPEX_MASTER_JSON_HTTP_302");
+    return master;
+  },881,()=>clock);
+  const first=await read();assert.equal(first.cache_status,"FRESH");assert.equal(first.rows.length,900);
+  first.rows[0].name="mutation";
+  clock+=10_000;
+  const fresh=await read();assert.equal(fresh.cache_status,"REUSED");assert.equal(calls,1);assert.equal(fresh.rows[0].name,"Company0");
+  mode="transport";clock=initial+MASTER_FRESH_MS;
+  const recovered=await read();assert.equal(recovered.cache_status,"RECOVERY");assert.equal(calls,2);assert.equal(recovered.refresh_error,outage);
+  clock+=MASTER_RECOVERY_COOLDOWN_MS-1;
+  assert.equal((await read()).cache_status,"RECOVERY_COOLDOWN");assert.equal(calls,2);
+  clock=initial+MASTER_MAX_AGE_MS+1;
+  await assert.rejects(read(),/company master unavailable/);assert.equal(calls,3);
+  mode="ok";await read();mode="identity";clock+=MASTER_FRESH_MS;
+  await assert.rejects(read(),/SHA_MISMATCH/);
+  mode="transport";await assert.rejects(read(),/company master unavailable/);
+  let productionOutage=false;
+  const productionFormat=createTpexMasterSessionLoader(async()=>{
+    if(!productionOutage)return master;
+    throw Error(productionCsv503);
+  },881,()=>clock);
+  const productionFresh=await productionFormat();assert.equal(productionFresh.cache_status,"FRESH");
+  clock+=MASTER_FRESH_MS;productionOutage=true;
+  const productionRecovery=await productionFormat();
+  assert.equal(productionRecovery.cache_status,"RECOVERY");
+  assert.equal(productionRecovery.refresh_error,productionCsv503);
+  productionOutage=false;
+  const redirectFormat=createTpexMasterSessionLoader(async()=>{
+    throw Error("MOPSFIN TPEx company master unavailable: MOPSFIN TPEx company CSV HTTP 302 redirect blocked -> https://unexpected.example/; official relay: TPEX_MASTER_RELAY_HTTP_404; official fallback: TPEX_MASTER_JSON_HTTP_302");
+  },881,()=>clock);
+  clock+=MASTER_FRESH_MS;
+  await assert.rejects(redirectFormat(),/HTTP 302 redirect blocked/);
+  mode="ok";clock=Date.parse("2026-12-10T23:59:30+08:00");await read();
+  mode="transport";clock=Date.parse("2026-12-11T00:00:00+08:00");await assert.rejects(read(),/company master unavailable/);
+  const cold=createTpexMasterSessionLoader(async()=>{throw Error(outage)},881,()=>initial);
+  await assert.rejects(cold(),/company master unavailable/);
+  const short=createTpexMasterSessionLoader(async()=>({...master,rows:metadata.slice(0,880)}),881,()=>initial);
+  await assert.rejects(short(),/MASTER_CACHE_IDENTITY_OR_COVERAGE/);
+  const duplicate=createTpexMasterSessionLoader(async()=>({...master,rows:[...metadata,metadata[0]]}),881,()=>initial);
+  await assert.rejects(duplicate(),/MASTER_CACHE_IDENTITY_OR_COVERAGE/);
+  let sharedCalls=0;
+  const shared=createTpexMasterSessionLoader(async()=>{sharedCalls++;await Promise.resolve();return master;},881,()=>initial);
+  await Promise.all([shared(),shared(),shared()]);assert.equal(sharedCalls,1);
+}
+assert.match(stable,/const master=await loadSharedTpexMaster\(\)/);
+assert.match(stable,/const snapshot=await loadTpexMopsMis\(master.rows\)/);
+console.log("TPEx same-session company metadata cache, bounded recovery, cold start and identity boundaries: PASS");
+
+import {inspectMisBatchIdentity,loadMisRowsWithIdentityRecovery,MIS_MISSING_TIMEOUT_MS} from "../src/v6/mis-row-identity-recovery.ts";
+{
+  const date="2026-12-10";
+  const codes="3624 3664 3693 4109 4127 4157 4174 4304 4420 4513 4541 4563 4711 4743 4804 4924 4971 5013 5211 5251 5299 5324 5356 5426 5460".split(" ");
+  const blank={c:"",z:"-"};
+  const quote=(c:string,d="20261210",ex="otc")=>({c,d,ex,ch:c+".tw",z:"-",v:"100"});
+  const fixture=[...codes.filter(c=>c!=="4804").map(c=>quote(c)),blank];
+  const inspect=inspectMisBatchIdentity(fixture,codes,"otc",date);
+  assert.equal(inspect.rows.length,24);assert.equal(inspect.placeholders,1);assert.deepEqual(inspect.issues,[]);
+  const normalize=(r:Record<string,unknown>)=>normalizeMisOtcRow(r,{symbol:String(r.c),name:"Fixture",sector:"24"});
+  const calls:string[][]=[];
+  const repaired=await loadMisRowsWithIdentityRecovery([codes],2,async(c,timeout)=>{
+    calls.push(c);
+    if(c.length===25)return fixture;
+    assert.equal(timeout,MIS_MISSING_TIMEOUT_MS);assert.deepEqual(c,["4804"]);return [quote("4804")];
+  },normalize,"otc",date,()=>0);
+  assert.equal(repaired.rows.length,25);assert.deepEqual(repaired.remaining,[]);assert.equal(repaired.calls,2);
+  assert.equal(repaired.raw_count,26);assert.equal(repaired.errors.length,0);
+  assert.deepEqual(calls,[codes,["4804"]]);assert.equal(repaired.rows[0].close,null);
+  const notRecovered=await loadMisRowsWithIdentityRecovery([codes],2,async c=>c.length===25?fixture:[blank],normalize,"otc",date,()=>0);
+  assert.equal(notRecovered.rows.length,24);assert.deepEqual(notRecovered.remaining,["4804"]);assert.equal(notRecovered.calls,2);
+  const invalid=await loadMisRowsWithIdentityRecovery([codes],2,async()=>[...fixture,quote("9999")],normalize,"otc",date,()=>0);
+  assert.equal(invalid.calls,1);assert.equal(invalid.rows.length,24);assert.match(invalid.errors.join(","),/MIS_UNREQUESTED:9999/);
+  const duplicate=inspectMisBatchIdentity([...fixture,quote("3624")],codes,"otc",date);
+  assert.equal(duplicate.rows.length,23);assert.match(duplicate.issues.join(","),/MIS_DUPLICATE:3624/);
+  assert.match(inspectMisBatchIdentity([quote("3624","20261211")],codes,"otc",date).issues.join(","),/MIS_IDENTITY_OR_DATE/);
+  assert.match(inspectMisBatchIdentity([quote("3624","20261210","tse")],codes,"otc",date).issues.join(","),/MIS_IDENTITY_OR_DATE/);
+  assert.match(inspectMisBatchIdentity([{c:"",v:"100"}],codes,"otc",date).issues.join(","),/MIS_UNREQUESTED/);
+  const old=await loadMisRowsWithIdentityRecovery([codes],2,async()=>fixture.map(r=>r.c?{...r,d:"20261209"}:r),normalize,"otc",date,()=>0);
+  assert.equal(old.calls,1);assert.equal(old.rows.length,24);
+  let clock=0;const late=await loadMisRowsWithIdentityRecovery([codes],2,async()=>{clock=13_000;return fixture},normalize,"otc",date,()=>clock);
+  assert.equal(late.calls,1);
+  const broad=Array.from({length:9},(_,i)=>Array.from({length:100},(_,j)=>String(1000+i*100+j)));
+  const unavailable=await loadMisRowsWithIdentityRecovery(broad,5,async c=>{if(c[0]!=="1700")throw new DOMException("timeout","TimeoutError");return c.map(s=>quote(s))},normalize,"otc",date,()=>0);
+  assert.equal(unavailable.calls,9);assert.equal(unavailable.rows.length,100);assert.equal(unavailable.errors.length,8);
+  const tooMany=await loadMisRowsWithIdentityRecovery([broad[0]],5,async c=>c.slice(0,49).map(s=>quote(s)),normalize,"otc",date,()=>0);
+  assert.equal(tooMany.calls,1);assert.equal(tooMany.remaining.length,51);
+  const large=await loadMisRowsWithIdentityRecovery(broad,5,async c=>c.length===100?c.slice(0,c[0]==="1000"?50:100).map(s=>quote(s)):c.map(s=>quote(s)),normalize,"otc",date,()=>0);
+  assert.equal(large.calls,11);assert.equal(large.rows.length,900);
+}
+console.log("MIS exact missing-symbol repair, observed blank row, identity quarantine and bounded outage: PASS");
+
+import {parseTpexTradeStatus,loadTpexTradeStatus,TPEX_TRADE_STATUS_URL,TPEX_TRADE_STATUS_TIMEOUT_MS} from "../src/v6/tpex-trade-status.ts";
+{
+  assert.equal(TPEX_TRADE_STATUS_TIMEOUT_MS,10_000);
+  const date="2026-12-10";
+  const header="資料日期,證券代號,證券名稱,分盤交易,停止交易";
+  const csv="\uFEFF"+header+"\r\n115/12/10,4804,大略-KY,,Ｙ\r\n115/12/10,3624,\"光頡,測試\",Ｙ,\r\n";
+  const evidence=parseTpexTradeStatus(csv,date);
+  assert.deepEqual(evidence.suspended,["4804"]);assert.equal(evidence.row_count,2);
+  assert.throws(()=>parseTpexTradeStatus(csv.replace("115/12/10","115/12/09"),date),/TPEX_STATUS_DATE/);
+  assert.throws(()=>parseTpexTradeStatus(csv+"115/12/10,4804,大略-KY,,Y\r\n",date),/TPEX_STATUS_DUPLICATE/);
+  assert.throws(()=>parseTpexTradeStatus(csv.replace(",,Ｙ",",,N"),date),/TPEX_STATUS_FLAG/);
+  assert.throws(()=>parseTpexTradeStatus(header+"\n",date),/TPEX_STATUS_EMPTY/);
+  assert.throws(()=>parseTpexTradeStatus(csv.replace("停止交易","其他"),date),/TPEX_STATUS_HEADER/);
+  const fetched=await loadTpexTradeStatus(date,async(url,init)=>{
+    assert.equal(url,TPEX_TRADE_STATUS_URL);assert.equal(init?.redirect,"manual");assert.ok(init?.signal);
+    return new Response(csv);
+  });assert.deepEqual(fetched,evidence);
+  await assert.rejects(loadTpexTradeStatus(date,async()=>new Response("",{status:302})),/TPEX_STATUS_HTTP_302/);
+
+  // Big5 bytes of an independently encoded official-shaped CSV fixture.
+  const big5=Uint8Array.from([184,234,174,198,164,233,180,193,44,195,210,168,233,165,78,184,185,44,195,210,168,233,166,87,186,217,44,176,177,164,238,165,230,169,246,10,49,49,53,47,49,50,47,49,48,44,52,56,48,52,44,164,106,178,164,45,75,89,44,162,231,10]);
+  const big5Evidence=await loadTpexTradeStatus(date,async()=>new Response(big5));
+  assert.deepEqual(big5Evidence.suspended,["4804"]);assert.equal(big5Evidence.row_count,1);
+  // A dangling lead byte is invalid in both UTF-8 and Big5; never accept replacement decoding.
+  await assert.rejects(loadTpexTradeStatus(date,async()=>new Response(Uint8Array.from([0x81]))),TypeError);
+
+  const codes=["3624","4804","4805"];
+  const q=(c:string)=>({c,ex:"otc",d:"20261210",z:"-",v:"100"});
+  const norm=(r:Record<string,unknown>)=>normalizeMisOtcRow(r,{symbol:String(r.c),name:"Fixture",sector:""});
+  const calls:string[][]=[];let statusCalls=0;
+  const classified=await loadMisRowsWithIdentityRecovery([codes],2,async c=>{
+    calls.push(c);return c.length===3?[q("3624"),{c:"",z:"-"}]:c.map(q);
+  },norm,"otc",date,()=>0,async()=>{statusCalls++;return evidence;});
+  assert.equal(statusCalls,1);assert.deepEqual(calls,[codes,["4805"]]);
+  assert.equal(classified.rows.length,2);assert.deepEqual(classified.remaining,["4804"]);
+  assert.deepEqual(classified.official_suspended_missing,["4804"]);assert.deepEqual(classified.unknown_missing,[]);
+  assert.equal(classified.trade_status_date,date);assert.equal(classified.rows.length/codes.length,2/3);
+  assert.ok(!classified.rows.some(r=>r.symbol==="4804"));
+  const failed=await loadMisRowsWithIdentityRecovery([codes],2,async c=>c.length===3?[q("3624")]:c.map(q),norm,"otc",date,()=>0,async()=>{throw Error("offline");});
+  assert.equal(failed.calls,2);assert.equal(failed.rows.length,3);assert.deepEqual(failed.official_suspended_missing,[]);
+  const stale=await loadMisRowsWithIdentityRecovery([codes],2,async c=>c.length===3?[q("3624")]:c.map(q),norm,"otc",date,()=>0,async()=>({...evidence,date:"2026-12-09"}));
+  assert.equal(stale.rows.length,3);assert.equal(stale.trade_status_date,null);
+  let neverCalled=0;
+  const down=await loadMisRowsWithIdentityRecovery([codes],2,async()=>{throw new DOMException("timeout","TimeoutError");},norm,"otc",date,()=>0,async()=>{neverCalled++;return evidence;});
+  // A single transient transport failure retains the existing one bounded retry.
+  assert.equal(down.calls,2);assert.equal(down.rows.length,0);assert.equal(down.errors.length,1);assert.equal(neverCalled,0);
+  // Four failed initial batches are a broad outage, not a missing-symbol repair.
+  const broadBatches=[["3624"],["4804"],["4805"],["6274"]];
+  const broad=await loadMisRowsWithIdentityRecovery(broadBatches,2,async()=>{throw new DOMException("timeout","TimeoutError");},norm,"otc",date,()=>0,async()=>{neverCalled++;return evidence;});
+  assert.equal(broad.calls,4);assert.equal(broad.rows.length,0);assert.equal(broad.errors.length,4);
+  assert.deepEqual(broad.remaining,broadBatches.flat());assert.equal(neverCalled,0);
+  let clock=0;
+  const late=await loadMisRowsWithIdentityRecovery([codes],2,async()=>[q("3624")],norm,"otc",date,()=>clock,async()=>{clock=13_000;return evidence;});
+  assert.equal(late.calls,1);assert.deepEqual(late.official_suspended_missing,["4804"]);assert.deepEqual(late.unknown_missing,["4805"]);
+}
+assert.match(stable,/taipeiSnapshotDate\(\),Date.now,loadTpexTradeStatus/);
+console.log("Official TPEx exact-date suspension classification, missing-only repair and unchanged denominator: PASS");
+
+import {parseTpexOfficialClose,loadTpexOfficialClose,isTpexCloseWindow,TPEX_OFFICIAL_CLOSE_URL} from "../src/v6/tpex-official-close.ts";
+{
+ const date="2026-12-10",after=Date.parse(date+"T06:00:00Z");
+ const head="資料日期,代號,名稱,收盤,開盤,最高,最低,成交股數,成交金額,成交筆數\n";
+ const traded="115/12/10,1815,富喬,113,116,118.5,112,\"77,126,000\",8892195500,100\n";
+ const zero=(code:string)=>"115/12/10,"+code+",Fixture,----,----,----,----,0,0,0\n";
+ const roster=["1815","3115","5601","4804"];
+ const csv=head+traded+zero("3115")+zero("5601");
+ const r=parseTpexOfficialClose(csv,date,roster);
+ assert.equal(r.verified_close,1);assert.deepEqual(r.explicit_no_trade,["3115","5601"]);
+ assert.deepEqual(r.missing,["4804"]);assert.equal(r.rows[1].close,null);
+ assert.equal(r.classified_of_requested,0.75);assert.equal(r.after_close_candidate_eligible,false);
+ assert.equal(r.intraday_eligible,false);assert.equal(r.decision_eligible,false);
+ assert.equal(r.rows[0].trade_volume,77126000);
+ const ninetyNine=Array.from({length:99},(_,i)=>String(1000+i));
+ const full=parseTpexOfficialClose(head+ninetyNine.map(zero).join(""),date,[...ninetyNine,"4804"]);
+ assert.equal(full.classified_of_requested,0.99);assert.equal(full.classification_eligible,true);
+ assert.equal(full.actual_trade_price_coverage_of_requested,0);assert.equal(full.after_close_candidate_eligible,false);assert.equal(full.intraday_eligible,false);
+ assert.equal(parseTpexOfficialClose(csv.replace("----,----,----,----,0,0,0","113,----,----,----,0,0,0"),date,roster).invalid[0],"3115");
+ assert.equal(parseTpexOfficialClose(csv.replace("----,----,----,----,0,0,0","----,----,----,----,0,0,1"),date,roster).invalid[0],"3115");
+ assert.throws(()=>parseTpexOfficialClose(csv+zero("3115"),date,roster),/IDENTITY/);
+ assert.throws(()=>parseTpexOfficialClose(csv.replace("115/12/10","115/12/09"),date,roster),/DATE/);
+ assert.throws(()=>parseTpexOfficialClose(csv,date,["1815","1815"]),/ROSTER/);
+ assert.equal(isTpexCloseWindow(date,after-1),false);assert.equal(isTpexCloseWindow(date,after),true);
+ let calls=0;
+ const fetcher:typeof fetch=async(url,init)=>{calls++;assert.equal(url,TPEX_OFFICIAL_CLOSE_URL);assert.equal(init?.redirect,"manual");assert.ok(init?.signal);return new Response(csv);};
+ await assert.rejects(loadTpexOfficialClose(date,roster,fetcher,after-1),/WINDOW/);
+ assert.equal(calls,0);assert.equal((await loadTpexOfficialClose(date,roster,fetcher,after)).verified_close,1);
+ await assert.rejects(loadTpexOfficialClose(date,roster,async()=>new Response("",{status:302}),after),/HTTP_302/);
+}
+console.log("TPEx official after-close exact roster, four-dash zero-trade classification and live decision isolation: PASS");
+
+assert.match(stable,/loadOfficialIsinSnapshot\("otc",taipeiSnapshotDate\(\)\)/);
+assert.match(stable,/loadOfficialIsinSnapshot\("tse",date\)/);
+assert.match(stable,/await otcPromise/);
+assert.match(entry,/full_market_scan_authorized_extension: "EXACT_DATE_TWSE_ISIN_MIS_BACKUP/);
+
+assert.match(stable,/expected_roster_count: universe.length/);
+console.log("Combined legacy and ISIN roster denominator: PASS");
+
+import {compareTpexCompletedSession} from "../src/v6/tpex-official-close.ts";
+{
+ const date="2026-12-10",after=Date.parse(date+"T06:00:00Z");
+ const roster=[{symbol:"1815",name:"富喬"},{symbol:"3115",name:"富榮綱"}];
+ const header="資料日期,代號,名稱,收盤,漲跌,開盤,最高,最低,成交股數,成交金額,成交筆數\n";
+ const csv=parseTpexOfficialClose(header+"115/12/10,1815,富喬,113,+3,116,118.5,112,1000,113000,1\n115/12/10,3115,富榮綱,----,----,----,----,----,0,0,0\n",date,roster.map(x=>x.symbol));
+ const trade:import("../src/v6/stable-market-tools.ts").StableSnapshotRow={market:"TPEx",symbol:"1815",name:"富喬",sector:"",open:116,high:118.5,low:112,close:113,previous_close:110,change:3,change_percent:2.73,trade_volume:1000,trade_value:113000,last_updated:date,source:"official JSON",trade_value_basis:"official",price_status:"TRADE_VERIFIED"};
+ const zero:typeof trade={...trade,symbol:"3115",name:"富榮綱",open:null,high:null,low:null,close:null,previous_close:null,change:null,change_percent:null,trade_volume:0,trade_value:0,trade_value_basis:"no_trade",price_status:"NO_TRADE"};
+ const pass=compareTpexCompletedSession(csv,[trade,zero],roster,date,after);
+ assert.equal(pass.ratio,1);assert.equal(pass.classification_coverage,1);assert.equal(pass.actual_trade_price_coverage,0.5);
+ assert.equal(pass.after_close_research_eligible,false);assert.equal(pass.intraday_eligible,false);assert.equal(pass.decision_eligible,false);
+ const mismatch=compareTpexCompletedSession(csv,[{...trade,change:2},zero],roster,date,after);
+ assert.equal(mismatch.ratio,0.5);assert.equal(mismatch.after_close_research_eligible,false);
+ assert.equal(compareTpexCompletedSession(csv,[trade],roster,date,after).ratio,0.5);
+ assert.equal(compareTpexCompletedSession(csv,[trade,{...zero,name:"Wrong"}],roster,date,after).mismatched[0].reason,"NAME");
+ assert.throws(()=>compareTpexCompletedSession(csv,[trade,{...zero,last_updated:"2026-12-09"}],roster,date,after),/IDENTITY/);
+ assert.throws(()=>compareTpexCompletedSession(csv,[trade,zero],roster,date,after-1),/WINDOW/);
+ const foreign={...trade,symbol:"9999",name:"外部普通股"};
+ assert.throws(()=>compareTpexCompletedSession(csv,[trade,zero,foreign],roster,date,after),/IDENTITY/);
+ const foreignCsv=parseTpexOfficialClose(header+"115/12/10,1815,富喬,113,+3,116,118.5,112,1000,113000,1\n115/12/10,3115,富榮綱,----,----,----,----,----,0,0,0\n115/12/10,9999,外部普通股,113,+3,116,118.5,112,1000,113000,1\n",date,roster.map(x=>x.symbol));
+ assert.equal(foreignCsv.classified_of_requested,1);
+ assert.deepEqual(foreignCsv.unexpected_ordinary,["9999"]);
+ assert.throws(()=>compareTpexCompletedSession(foreignCsv,[trade,zero],roster,date,after),/CSV_UNEXPECTED/);
+ const etfCsv=parseTpexOfficialClose(header+"115/12/10,1815,富喬,113,+3,116,118.5,112,1000,113000,1\n115/12/10,3115,富榮綱,----,----,----,----,----,0,0,0\n115/12/10,0050,ETF,113,+3,116,118.5,112,1000,113000,1\n",date,roster.map(x=>x.symbol));
+ assert.deepEqual(etfCsv.unexpected_ordinary,[]);
+ const etfCompare=compareTpexCompletedSession(etfCsv,[trade,zero],roster,date,after);
+ assert.equal(etfCompare.classification_coverage,1);assert.equal(etfCompare.actual_trade_price_coverage,0.5);assert.equal(etfCompare.after_close_research_eligible,false);
+}
+console.log("TPEx dual official representation signed change, volume, value, roster identity and after-close isolation: PASS");
+
+import {qualifyTpexCompletedSession,parseTpexDailyEvidence} from "../src/v6/tpex-official-daily-snapshot.ts";
+{
+ const date="2026-12-10",now=Date.parse(date+"T06:01:00Z");
+ const roster=[{symbol:"1815",name:"富喬",sector:"電子"},{symbol:"3115",name:"富榮綱",sector:"其他"}];
+ const fields=["代號","名稱","開盤","最高","最低","收盤","成交股數","成交金額","漲跌"];
+ const raw={stat:"ok",date:"20261210",tables:[{fields,data:[["1815","富喬","116","118.5","112","113","1000","113000","+3"],["3115","富榮綱","--","--","--","--","0","0","--"]]}]};
+ const rows=parseTpexDailyEvidence(raw,date);
+ const header="資料日期,代號,名稱,收盤,漲跌,開盤,最高,最低,成交股數,成交金額,成交筆數\n";
+ const csv=parseTpexOfficialClose(header+"115/12/10,1815,富喬,113,+3,116,118.5,112,1000,113000,1\n115/12/10,3115,富榮綱,----,----,----,----,----,0,0,0\n",date,roster.map(r=>r.symbol));
+ const q=qualifyTpexCompletedSession(csv,rows,roster,date,now,2);
+ assert.equal(q.classification_coverage,1);assert.equal(q.actual_trade_price_coverage,0.5);
+ assert.equal(q.rows.length,0);assert.equal(q.after_close_research_eligible,false);assert.equal(q.decision_eligible,false);assert.equal(q.production_eligible,false);assert.equal(q.intraday_eligible,false);
+ const bad=parseTpexDailyEvidence({...raw,tables:[{fields,data:[["1815","富喬","116","118.5","112","114","1000","113000","+3"],raw.tables[0].data[1]]} ]},date);
+ assert.equal(qualifyTpexCompletedSession(csv,bad,roster,date,now,2).rows.length,0);
+ assert.throws(()=>qualifyTpexCompletedSession(csv,rows,roster,date,now),/ROSTER_COVERAGE/);
+ assert.throws(()=>qualifyTpexCompletedSession(csv,rows,roster,date,now-120000,2),/WINDOW/);
+}
+console.log("Reusable TPEx after-close candidate returns only dual-verified rows and never authorizes decisions: PASS");
+
+import {createCompletedSessionLoader,optionalCompletedSessionRanking} from "../src/v6/tpex-official-daily-snapshot.ts";
+{
+ const date="2026-12-10";let now=Date.parse(date+"T06:01:00Z"),calls=0;
+ const roster=[{symbol:"1815",name:"富喬",sector:"電子"},{symbol:"3115",name:"富榮綱",sector:"其他"}];
+ const fields=["代號","名稱","開盤","最高","最低","收盤","成交股數","成交金額","漲跌"];
+ const rows=parseTpexDailyEvidence({stat:"ok",date:"20261210",tables:[{fields,data:[["1815","富喬","116","118.5","112","113","1000","113000","+3"],["3115","富榮綱","10","11","9","10","1000","10000","0"]]}]},date);
+ const header="資料日期,代號,名稱,收盤,漲跌,開盤,最高,最低,成交股數,成交金額,成交筆數\n";
+ const csv=parseTpexOfficialClose(header+"115/12/10,1815,富喬,113,+3,116,118.5,112,1000,113000,1\n115/12/10,3115,富榮綱,10,0,10,11,9,1000,10000,1\n",date,roster.map(r=>r.symbol));
+ const q=qualifyTpexCompletedSession(csv,rows,roster,date,now,2);
+ const loader=createCompletedSessionLoader(async()=>{calls++;return q;},()=>now);
+ const result=await optionalCompletedSessionRanking(date,"gainers",20,false,loader,()=>now);
+ assert.equal(result?.status,"COMPLETED_SESSION_DISPLAY_ONLY");assert.equal(result?.decision_eligible,false);assert.equal(result?.data?.length,2);
+ const [a,b]=await Promise.all([loader(date),loader(date)]);assert.equal(calls,1);a.rows[0].name="mutated";assert.notEqual(b.rows[0].name,"mutated");
+ assert.equal(await optionalCompletedSessionRanking(date,"gainers",20,true,loader,()=>now),null);
+ now-=120000;assert.equal(await optionalCompletedSessionRanking(date,"gainers",20,false,loader,()=>now),null);assert.equal(calls,1);
+ now+=120000;let failed=0;
+ const bad=createCompletedSessionLoader(async()=>{failed++;throw Error("SOURCE");},()=>now);
+ assert.equal((await optionalCompletedSessionRanking(date,"gainers",20,false,bad,()=>now))?.status,"UNAVAILABLE");
+ assert.equal((await optionalCompletedSessionRanking(date,"gainers",20,false,bad,()=>now))?.status,"UNAVAILABLE");assert.equal(failed,1);
+ now+=30001;await optionalCompletedSessionRanking(date,"gainers",20,false,bad,()=>now);assert.equal(failed,2);
+ // Exhausted primary response budget must not start another network read.
+ let slowCalls=0;let release!:()=>void;
+ const pending=new Promise<void>(resolve=>{release=resolve;});
+ const slow=createCompletedSessionLoader(async()=>{slowCalls++;await pending;return q;},()=>now);
+ const exhausted=await optionalCompletedSessionRanking(date,"volume",20,false,slow,()=>now,0);
+ assert.equal(exhausted?.status,"UNAVAILABLE");assert.equal(exhausted?.data,null);assert.equal(slowCalls,0);
+ const timed=await optionalCompletedSessionRanking(date,"volume",20,false,slow,()=>now,5);
+ assert.equal(timed?.status,"UNAVAILABLE");assert.equal(timed?.decision_eligible,false);assert.equal(slowCalls,1);
+ const next=optionalCompletedSessionRanking(date,"volume",20,false,slow,()=>now,1000);
+ release();assert.equal((await next)?.status,"COMPLETED_SESSION_DISPLAY_ONLY");assert.equal(slowCalls,1);
+ assert.equal((await optionalCompletedSessionRanking(date,"volume",20,false,slow,()=>now,1000))?.status,"COMPLETED_SESSION_DISPLAY_ONLY");assert.equal(slowCalls,1);
+ assert.match(stable,/remainingDisplayBudget=responseBudget-\(performance.now\(\)-requestStarted\)/);
+ console.log("Completed-session optional response budget, zero-call exhaustion and late single-flight recovery: PASS");
+ assert.match(stable,/otc_completed_session_display:completedSession/);
+ assert.match(stable,/full_market_usable:results.length===2&&results.every\(row=>row.decision_eligible\)/);
+}
+console.log("Automatic isolated completed-session display, same-date single flight, cache and failure cooldown: PASS");
+
+import {loadTpexCompanyMasterJson} from "../src/v6/tpex-company-master-recovery.ts";
+{
+ const date="2026-12-11";
+ const rows=Array.from({length:900},(_,i)=>({Date:"1151211",SecuritiesCompanyCode:String(1000+i),CompanyAbbreviation:"fixture",SecuritiesIndustryCode:"24"}));
+ const calls:{url:string;redirect:string|undefined}[]=[];
+ const followed:typeof fetch=async(input,init)=>{
+  calls.push({url:String(input),redirect:init?.redirect});
+  if(calls.length===1)return new Response("",{status:302,headers:{location:"/openapi/v1/mopsfin_t187ap03_O?source=official"}});
+  return Response.json(rows);
+ };
+ assert.equal((await loadTpexCompanyMasterJson(date,followed)).length,900);
+ assert.equal(calls.length,2);
+ assert.equal(calls[0].url,TPEX_COMPANY_MASTER_JSON);
+ assert.equal(calls[1].url,"https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap03_O?source=official");
+ assert.deepEqual(calls.map(x=>x.redirect),["manual","manual"]);
+ let externalCalls=0;
+ const external:typeof fetch=async(_input,init)=>{externalCalls++;assert.equal(init?.redirect,"manual");return new Response("",{status:302,headers:{location:"https://example.com/collect"}});};
+ await assert.rejects(loadTpexCompanyMasterJson(date,external),/REDIRECT_ORIGIN_REJECTED/);
+ assert.equal(externalCalls,1);
+ let httpCalls=0;
+ const insecure:typeof fetch=async()=>{httpCalls++;return new Response("",{status:302,headers:{location:"http://www.tpex.org.tw/unsafe"}});};
+ await assert.rejects(loadTpexCompanyMasterJson(date,insecure),/REDIRECT_ORIGIN_REJECTED/);
+ assert.equal(httpCalls,1);
+ let loopCalls=0;
+ const loop:typeof fetch=async(input)=>{
+  loopCalls++;
+  const url=new URL(String(input));
+  return new Response("",{status:302,headers:{location:"/loop"+loopCalls}});
+ };
+ await assert.rejects(loadTpexCompanyMasterJson(date,loop),/REDIRECT_LIMIT/);
+ assert.equal(loopCalls,3);
+}
+console.log("TPEx official master safe HTTPS same-origin redirect, hop limit and external redirect rejection: PASS");
