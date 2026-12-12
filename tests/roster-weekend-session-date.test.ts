@@ -34,6 +34,7 @@ test("weekend health reader requests prior weekday receipts and remains identity
     return { market, publication_date: date, rows, source: "VERIFIED_RELAY" as const };
   }, () => now);
   const result = await read();
+  const repeated = await read();
   assert.equal(result.date, "2026-12-11");
   assert.equal(result.requested_date, "2026-12-13");
   assert.equal(result.date_rule, "PREVIOUS_WEEKDAY_ON_WEEKEND");
@@ -41,4 +42,8 @@ test("weekend health reader requests prior weekday receipts and remains identity
   assert.deepEqual(calls, ["tse:2026-12-11", "otc:2026-12-11"]);
   assert.equal(result.decision_eligible, false);
   assert.equal(result.price_eligible, false);
+  assert.equal(repeated.date_rule, "PREVIOUS_WEEKDAY_ON_WEEKEND");
+  assert.equal(repeated.markets[0].cache_status, "REUSED");
+  assert.equal(repeated.markets[1].cache_status, "REUSED");
+  assert.deepEqual(calls, ["tse:2026-12-11", "otc:2026-12-11"]);
 });
