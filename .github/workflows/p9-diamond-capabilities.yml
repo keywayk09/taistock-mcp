@@ -35,5 +35,6 @@ jobs:
       - run: npm install
       - run: npm run type-check
       - run: npm run test:capability
+      - run: npm run test:github-store
       - run: npm run test:research
       - run: npx wrangler deploy --dry-run --outdir dist-p9
