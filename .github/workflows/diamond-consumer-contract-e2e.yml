@@ -1,0 +1,26 @@
+name: Diamond consumer contract E2E
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/diamond-consumer-contract-e2e.yml'
+      - 'tests/diamond-tpex-family-e2e.test.ts'
+      - 'src/v6/github-data-store.ts'
+      - 'src/v6/tpex-company-master-store.ts'
+      - 'src/v6/cross-account-read-service.ts'
+      - 'src/v6/family-ohlc-read-bridge.ts'
+      - 'src/v6/mis-price-identity.ts'
+permissions:
+  contents: read
+jobs:
+  consumer-contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - name: Run independent contract E2E
+        run: node --experimental-strip-types tests/diamond-tpex-family-e2e.test.ts
