@@ -82,20 +82,36 @@ export async function createIsinRelayEnvelope(roster:IsinRoster,minimum:number=I
   const payload=JSON.stringify(rows);
   return {schema:ISIN_RELAY_SCHEMA,source_owner:"TWSE",market:roster.market,publication_date:roster.publication_date,endpoint:endpointFor(roster.market),captured_at_utc:new Date(now).toISOString(),row_count:rows.length,payload,sha256:await sha256(payload)};
 }
-export async function parseIsinRelayEnvelope(value:unknown,market:IsinMarket,date:string,minimum:number=ISIN_MINIMUM[market],now=Date.now()):Promise<IsinRoster>{
+async function parseIsinRelayEnvelopeWithDatePolicy(value:unknown,market:IsinMarket,date:string,minimum:number,now:number,allowPublishedTradingDate:boolean):Promise<IsinRoster>{
   if(!value||typeof value!=="object"||Array.isArray(value))throw Error("ISIN_RELAY_SCHEMA");
   const b=value as Record<string,unknown>;
   if(b.schema!==ISIN_RELAY_SCHEMA||b.source_owner!=="TWSE"||b.market!==market||b.publication_date!==date||b.endpoint!==endpointFor(market))throw Error("ISIN_RELAY_IDENTITY");
   const stamp=Date.parse(String(b.captured_at_utc??""));
-  if(!Number.isFinite(stamp)||stamp>now||new Date(stamp+8*3600000).toISOString().slice(0,10)!==date||new Date(now+8*3600000).toISOString().slice(0,10)!==date)throw Error("ISIN_RELAY_CAPTURE_DATE");
+  const today=new Date(now+8*3600000).toISOString().slice(0,10);
+  if(!Number.isFinite(stamp)||stamp>now||new Date(stamp+8*3600000).toISOString().slice(0,10)!==date||
+    (allowPublishedTradingDate?date>today:today!==date))throw Error("ISIN_RELAY_CAPTURE_DATE");
   if(typeof b.payload!=="string"||b.payload.length>1_000_000||typeof b.sha256!=="string"||!/^[0-9a-f]{64}$/.test(b.sha256)||await sha256(b.payload)!==b.sha256)throw Error("ISIN_RELAY_SHA");
   const rows=validateCompactRows(JSON.parse(b.payload),market,date,minimum);
   if(b.row_count!==rows.length)throw Error("ISIN_RELAY_COUNT");
   return {market,publication_date:date,rows,source:"VERIFIED_RELAY"};
+}
+export async function parseIsinRelayEnvelope(value:unknown,market:IsinMarket,date:string,minimum:number=ISIN_MINIMUM[market],now=Date.now()):Promise<IsinRoster>{
+  return parseIsinRelayEnvelopeWithDatePolicy(value,market,date,minimum,now,false);
+}
+// Historical reads are reserved for identity-only health receipts after the
+// caller resolves the date through the official TWSE trading calendar.
+export async function parseIsinRelayEnvelopeForOfficialTradingDate(value:unknown,market:IsinMarket,date:string,minimum:number=ISIN_MINIMUM[market],now=Date.now()):Promise<IsinRoster>{
+  return parseIsinRelayEnvelopeWithDatePolicy(value,market,date,minimum,now,true);
 }
 export async function loadIsinRelay(market:IsinMarket,date:string,fetcher:typeof fetch=fetch){
   const res=await fetcher(ISIN_RELAY_ROOT+"/"+date+"/isin-"+market+"-v1.json",{redirect:"manual",signal:AbortSignal.timeout(3_000),headers:{Accept:"application/json"}});
   if(!res.ok)throw Error("ISIN_RELAY_HTTP_"+res.status);
   const raw=JSON.parse(new TextDecoder().decode(await boundedBody(res,1_500_000)));
   return parseIsinRelayEnvelope(raw,market,date);
+}
+export async function loadIsinRelayForOfficialTradingDate(market:IsinMarket,date:string,fetcher:typeof fetch=fetch,now=Date.now()){
+  const res=await fetcher(ISIN_RELAY_ROOT+"/"+date+"/isin-"+market+"-v1.json",{redirect:"manual",signal:AbortSignal.timeout(3_000),headers:{Accept:"application/json"}});
+  if(!res.ok)throw Error("ISIN_RELAY_HTTP_"+res.status);
+  const raw=JSON.parse(new TextDecoder().decode(await boundedBody(res,1_500_000)));
+  return parseIsinRelayEnvelopeForOfficialTradingDate(raw,market,date,ISIN_MINIMUM[market],now);
 }
