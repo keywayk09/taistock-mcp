@@ -547,7 +547,8 @@ import {createTpexMasterSessionLoader,MASTER_FRESH_MS,MASTER_MAX_AGE_MS,MASTER_R
   await Promise.all([shared(),shared(),shared()]);assert.equal(sharedCalls,1);
 }
 assert.match(stable,/const master=await loadSharedTpexMaster\(\)/);
-assert.match(stable,/persistTpexMasterSnapshot\(env,/);\nassert.match(stable,/loadFreshTpexQuotes\(master, loadTpexMopsMis\)/);
+assert.match(stable,/persistTpexMasterSnapshot\(env,/);
+assert.match(stable,/loadFreshTpexQuotes(master, loadTpexMopsMis)/);
 console.log("TPEx same-session company metadata cache, bounded recovery, cold start and identity boundaries: PASS");
 
 import {inspectMisBatchIdentity,loadMisRowsWithIdentityRecovery,MIS_MISSING_TIMEOUT_MS} from "../src/v6/mis-row-identity-recovery.ts";
