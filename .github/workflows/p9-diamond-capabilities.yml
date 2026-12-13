@@ -8,6 +8,7 @@ on:
       - 'src/v6/research-tools.ts'
       - 'src/index-v6.ts'
       - 'tests/diamond-capability-registry.test.ts'
+      - 'tests/official-isin-roster-release.test.ts'
       - 'docs/P9-DIAMOND-CAPABILITY-REGISTRY.md'
       - '.github/workflows/p9-diamond-capabilities.yml'
       - 'package.json'
