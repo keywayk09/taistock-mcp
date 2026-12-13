@@ -20,7 +20,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-          cache: npm
-      - run: npm ci
+      - name: Install existing project dependencies
+        run: npm install
       - name: Run independent contract E2E
         run: node --experimental-strip-types tests/diamond-tpex-family-e2e.test.ts
