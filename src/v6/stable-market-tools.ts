@@ -10,7 +10,8 @@ import {
   type Obj,
 } from "./common";
 import { probeGitHubDataRead } from "./github-user-data";
-import { loadTpexCompanyMasterWithFallback, loadTpexCompanyMasterJson, loadTpexCompanyMasterRelay, createTpexSnapshotLoader, createTpexMasterSessionLoader, TPEX_FALLBACK_MINIMUM } from "./tpex-company-master-recovery";
+import { loadTpexCompanyMasterWithFallback, loadTpexCompanyMasterJson, loadTpexCompanyMasterRelay, createTpexSnapshotLoader, createTpexMasterSessionLoader, TPEX_FALLBACK_MINIMUM, transportOnlyMasterFailure } from "./tpex-company-master-recovery";
+import { loadFreshTpexQuotes, loadTpexMasterSnapshot, persistTpexMasterSnapshot } from "./tpex-company-master-store";
 import { resolveScopedMarketRankings } from "./scoped-market-ranking";
 import { aggregateMarket, regimeFromAggregate } from "./market-breadth";
 import { inspectMarketSnapshotDate, taipeiSnapshotDate } from "./market-snapshot-date";
@@ -367,16 +368,56 @@ async function loadTpexMopsMis(universe: CompanyMeta[]): Promise<MarketSnapshot>
   }
 }
 
-const loadSharedTpexMaster=createTpexMasterSessionLoader(expectedDate=>loadTpexCompanyMasterWithFallback(
-      ()=>loadCompanyMaster(MOPSFIN_TPEX_COMPANIES_CSV,"TPEx",4_000),
-      ()=>loadTpexCompanyMasterJson(expectedDate,fetch,3_000),
-      TPEX_FALLBACK_MINIMUM,
-      ()=>loadTpexCompanyMasterRelay(expectedDate),
-    ));
+let persistentMasterEnv: Env | null = null;
+type SharedMasterLoader = () => Promise<Awaited<ReturnType<ReturnType<typeof createTpexMasterSessionLoader>>>>;
+const sharedMasterLoaders = new WeakMap<object, SharedMasterLoader>();
+let transientMasterLoader: SharedMasterLoader | null = null;
+function createSharedMasterLoader(env: Env | null): SharedMasterLoader {
+  const inMemory = createTpexMasterSessionLoader(expectedDate => loadTpexCompanyMasterWithFallback(
+    () => loadCompanyMaster(MOPSFIN_TPEX_COMPANIES_CSV, "TPEx", 4_000),
+    () => loadTpexCompanyMasterJson(expectedDate, fetch, 3_000),
+    TPEX_FALLBACK_MINIMUM,
+    () => loadTpexCompanyMasterRelay(expectedDate),
+  ));
+  return async () => {
+    const date = taipeiSnapshotDate();
+    try {
+      const master = await inMemory();
+      if (env && (env.GITHUB_DATA_TOKEN || env.GITHUB_TOKEN) && master.cache_status === "FRESH") {
+        await persistTpexMasterSnapshot(env, {
+          session_date: date, captured_at: new Date().toISOString(), source: master.source,
+          primary_error: master.primary_error, rows: master.rows,
+        }, TPEX_FALLBACK_MINIMUM);
+      }
+      return master;
+    } catch (error) {
+      if (!env || !transportOnlyMasterFailure(error)) throw error;
+      const persisted = await loadTpexMasterSnapshot(env, date, { minimum: TPEX_FALLBACK_MINIMUM });
+      if (!persisted) throw error;
+      return {
+        rows: persisted.rows, source: persisted.source, primary_error: persisted.primary_error,
+        cache_status: "RECOVERY" as const, cache_age_ms: Date.now() - Date.parse(persisted.captured_at),
+        refresh_error: errorText(error),
+      };
+    }
+  };
+}
+function loadSharedTpexMaster() {
+  if (!persistentMasterEnv) {
+    transientMasterLoader ??= createSharedMasterLoader(null);
+    return transientMasterLoader();
+  }
+  let loader = sharedMasterLoaders.get(persistentMasterEnv);
+  if (!loader) {
+    loader = createSharedMasterLoader(persistentMasterEnv);
+    sharedMasterLoaders.set(persistentMasterEnv, loader);
+  }
+  return loader();
+}
 async function loadTpexSnapshot():Promise<MarketSnapshot>{
   try{
     const master=await loadSharedTpexMaster();
-    const snapshot=await loadTpexMopsMis(master.rows);
+    const snapshot=await loadFreshTpexQuotes(master, loadTpexMopsMis);
     if(master.source!=="MOPSFIN"){
       snapshot.provider=snapshot.rows.length?master.source+"_COMPANY_MASTER_MIS_OTC":"UNAVAILABLE";
       snapshot.rows=snapshot.rows.map(row=>({...row,source:master.source+" official company master + TWSE MIS OTC quotes"}));
@@ -640,6 +681,7 @@ export async function loadScopedMarketRankings(
 }
 
 export function registerStableMarketTools(server: McpServer, env: Env) {
+  persistentMasterEnv = env;
   server.registerTool("get_market_rankings", {
     description: "穩定版全市場排行：上市走 TWSE 官方，櫃買走 MOPSFIN 公司母表 + TWSE MIS；不依賴 Fugle 排行權限或 FinMind token。",
     inputSchema: {
