@@ -1,4 +1,4 @@
-import { listIndexedRecords, putIndexedImmutableRecord, sha256Hex, stableJson } from "./github-data-store";
+import { listIndexedRecords, putIndexedImmutableRecord, sha256Hex, stableJson } from "./github-data-store.ts";
 
 export const TPEX_MASTER_SNAPSHOT_SCHEMA = "diamond-tpex-company-master-snapshot/v1";
 export const TPEX_MASTER_SNAPSHOT_COLLECTION = "diamond/tpex-company-master-snapshots/v1";
