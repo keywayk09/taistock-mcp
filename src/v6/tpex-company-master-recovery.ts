@@ -141,7 +141,7 @@ export const MASTER_FRESH_MS=60_000;
 export const MASTER_MAX_AGE_MS=300_000;
 export const MASTER_RECOVERY_COOLDOWN_MS=30_000;
 type MasterRead=MasterResult & {cache_status:"FRESH"|"REUSED"|"RECOVERY"|"RECOVERY_COOLDOWN";cache_age_ms:number;refresh_error:string|null};
-function transportOnlyMasterFailure(error:unknown){
+export function transportOnlyMasterFailure(error:unknown){
   const s=error instanceof Error?error.message:String(error);
   // Do not use prior metadata after source identity/schema/integrity rejection.
   const prefix="MOPSFIN TPEx company master unavailable: ";
