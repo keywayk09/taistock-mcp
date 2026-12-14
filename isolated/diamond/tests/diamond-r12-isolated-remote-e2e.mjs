@@ -41,8 +41,28 @@ const env = {
 const counter = { master: 0, mis: 0, mis_success: 0, calendar: 0, other: 0, failed: [] };
 const fetcher = async (input, init) => {
   const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
-  if (url.hostname === "raw.githubusercontent.com" && url.pathname.endsWith(`/data/market-data/tpex-relay/${sessionDate}/isin-otc-v1.json`)) counter.master++;
-  else if (url.hostname === "mis.twse.com.tw") counter.mis++;
+  if (url.hostname === "raw.githubusercontent.com" && url.pathname.endsWith(`/data/market-data/tpex-relay/${sessionDate}/isin-otc-v1.json`)) {
+    counter.master++;
+    const prefix = "/keywayk09/taistock-mcp/market-data-relay/";
+    if (!url.pathname.startsWith(prefix)) throw new Error("OFFICIAL_RELAY_PATH_MISMATCH");
+    const path = url.pathname.slice(prefix.length);
+    const apiUrl = `https://api.github.com/repos/${REPO}/contents/${path}?ref=market-data-relay`;
+    const headers = new Headers(init?.headers);
+    headers.set("Accept", "application/vnd.github+json");
+    headers.set("X-GitHub-Api-Version", "2022-11-28");
+    headers.set("Authorization", `Bearer ${token}`);
+    const apiResponse = await fetch(apiUrl, { ...init, headers });
+    if (!apiResponse.ok) {
+      counter.failed.push(`github-relay:${apiResponse.status}`);
+      return apiResponse;
+    }
+    const body = await apiResponse.json();
+    if (body.encoding !== "base64" || typeof body.content !== "string") throw new Error("OFFICIAL_RELAY_GITHUB_CONTENT_INVALID");
+    const binary = atob(body.content.replace(/\s/g, ""));
+    const bytes = Uint8Array.from(binary, c => c.charCodeAt(0));
+    return new Response(bytes, { status: 200, headers: { "content-type": "application/json" } });
+  }
+  if (url.hostname === "mis.twse.com.tw") counter.mis++;
   else if (url.hostname === "www.twse.com.tw") counter.calendar++;
   else counter.other++;
   const response = await fetch(input, init);
@@ -100,3 +120,4 @@ else {
   }
   console.log("DIAMOND_R12_REAL_REMOTE_ACCEPTANCE=PASS");
 }
+
