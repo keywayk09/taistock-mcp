@@ -1,0 +1,14 @@
+{
+  "collection": "diamond/tpex-company-master-snapshots/v1",
+  "records": [
+    {
+      "key": "2026-12-14:976afd2b3eccb162263e6b5b2bbacac1757e31c7df746e73cab00e7fdc88f03e",
+      "path": "data/diamond/tpex-company-master-snapshots/v1/records/be8554eb5ad2da54809cf943f4f41f155fe39ee2.json",
+      "recorded_at": "2026-12-14T16:54:37.524Z",
+      "session_date": "2026-12-14",
+      "source": "TWSE_ISIN_RELAY"
+    }
+  ],
+  "schema_version": "diamond-github-collection-index/v1",
+  "updated_at": "2026-12-14T16:54:40.093Z"
+}
