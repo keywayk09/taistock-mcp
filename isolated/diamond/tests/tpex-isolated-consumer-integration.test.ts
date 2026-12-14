@@ -3,11 +3,15 @@ import test from "node:test";
 import { runTpexIsolatedConsumerWithOfficialSources } from "../src/v6/tpex-isolated-consumer-entrypoint.ts";
 import { runTpexIsolatedConsumerCycle } from "../src/v6/tpex-isolated-consumer-cycle.ts";
 import { resetTwseTradingCalendarCacheForTests } from "../src/v6/twse-trading-calendar-on-demand.ts";
+import { createIsinRelayEnvelope } from "../src/v6/official-isin-roster.ts";
 
 const DATE = "2026-12-14";
 const NOW = Date.UTC(2026, 11, 14, 3, 0, 0);
 const REPOSITORY = "keywayk09/taistock-mcp";
 const BRANCH = "fix/diamond-tpex-master-session-cache-20261210";
+const RELAY = await createIsinRelayEnvelope({market:"otc",publication_date:DATE,source:"OFFICIAL_HTML",rows:
+  Array.from({length:900},(_,index)=>({symbol:String(1000+index),name:`測試公司${index}`,sector:"01",
+    isin:`TW${String(100000000+index)}0`,listing_date:"2020-01-01",market_label:"上櫃",cfi:"ESXXXX"}))},881,NOW);
 
 function makeFetch(options: { noTrade?: number; staleDate?: string } = {}): typeof fetch {
   const noTrade = options.noTrade ?? 0;
@@ -20,6 +24,9 @@ function makeFetch(options: { noTrade?: number; staleDate?: string } = {}): type
         queryYear: 2026,
         data: [["2026-01-01", "元旦休市"]],
       });
+    }
+    if (url.hostname === "raw.githubusercontent.com" && url.pathname.endsWith("/isin-otc-v1.json")) {
+      return Response.json(RELAY);
     }
     if (url.hostname === "www.tpex.org.tw") {
       return Response.json(Array.from({ length: 900 }, (_, index) => ({
