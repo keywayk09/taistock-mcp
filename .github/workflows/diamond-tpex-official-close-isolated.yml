@@ -33,7 +33,7 @@ jobs:
       - run: node --experimental-strip-types --test isolated/diamond/tests/tpex-isolated-consumer-integration.test.ts
   live-completed-session:
     needs: validate
-    if: github.event_name == 'workflow_dispatch' && needs.validate.result == 'success' && github.repository == 'keywayk09/taistock-mcp' && github.ref_name == 'codex/diamond-r12-isolated-remote-e2e-20261215'
+    if: (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[tpex-live-acceptance]'))) && needs.validate.result == 'success' && github.repository == 'keywayk09/taistock-mcp' && github.ref_name == 'codex/diamond-r12-isolated-remote-e2e-20261215'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
