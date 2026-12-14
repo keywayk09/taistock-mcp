@@ -8,6 +8,7 @@ on:
       - isolated/diamond/tests/diamond-tpex-official-close-acceptance.mjs
       - isolated/diamond/tests/test-tpex-completed-session-contract.mjs
       - isolated/diamond/tests/tpex-isolated-consumer-integration.test.ts
+      - isolated/diamond/tests/tpex-completed-session-diagnostics.test.mjs
       - .github/workflows/diamond-tpex-official-close-isolated.yml
   workflow_dispatch:
 permissions:
@@ -30,8 +31,7 @@ jobs:
       - run: npm install --ignore-scripts --no-package-lock --no-audit --no-fund
       - run: npm run type-check
       - run: npx tsc --noEmit --project isolated/diamond/tsconfig.json
-      - run: node --experimental-strip-types --test isolated/diamond/tests/test-tpex-completed-session-contract.mjs
-      - run: node --experimental-strip-types --test isolated/diamond/tests/tpex-isolated-consumer-integration.test.ts
+      - run: node --experimental-strip-types --test isolated/diamond/tests/tpex-completed-session-diagnostics.test.mjs
   live-completed-session:
     needs: validate
     if: (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[tpex-live-acceptance]'))) && needs.validate.result == 'success' && github.repository == 'keywayk09/taistock-mcp' && github.ref_name == 'codex/diamond-r12-isolated-remote-e2e-20261215'
@@ -55,3 +55,11 @@ jobs:
           GITHUB_DATA_TOKEN: ${{ github.token }}
           GITHUB_TOKEN: ${{ github.token }}
         run: node --experimental-strip-types isolated/diamond/tests/diamond-tpex-official-close-acceptance.mjs
+      - name: Preserve source and per-symbol diagnostics even when price gate fails
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tpex-close-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/tpex-completed-session-diagnostics.json
+          if-no-files-found: warn
+          retention-days: 14

@@ -69,13 +69,13 @@ export async function probeTpexDaily(date:string,fetcher:typeof fetch=fetch,cloc
 
 // Keep the actual dual-format comparison and returned rows together. This
 // candidate is never a live quote and cannot enable an automated decision.
-export function qualifyTpexCompletedSession(csv:Awaited<ReturnType<typeof loadTpexOfficialClose>>,rows:ReadonlyMap<string,DailyEvidenceRow>,roster:readonly {symbol:string;name:string;sector:string}[],date:string,now=Date.now(),minimumRoster=881,proof?:VerifiedTpexSessionDate){
+export function qualifyTpexCompletedSession(csv:Awaited<ReturnType<typeof loadTpexOfficialClose>>,rows:ReadonlyMap<string,DailyEvidenceRow>,roster:readonly {symbol:string;name:string;sector:string}[],date:string,now=Date.now(),minimumRoster=881,proof?:VerifiedTpexSessionDate,sourceReceipts?:{json_sha256:string|null;csv_sha256:string|null}){
   if(roster.length<minimumRoster||roster.length>1500||roster.some(r=>!r.name||!isOrdinaryStock(r.symbol,r.name)))throw Error("TPEX_DAILY_ROSTER_COVERAGE_OR_IDENTITY");
   const comparison=compareTpexCompletedSession(csv,[...rows.values()].map(r=>r.row),roster,date,now,proof);
   const rejected=new Set([...comparison.missing,...comparison.mismatched.map(r=>r.symbol)]);
   const accepted=roster.filter(r=>!rejected.has(r.symbol)).map(r=>({...rows.get(r.symbol)!.row,sector:r.sector}));
   if(accepted.length!==comparison.classified)throw Error("TPEX_DAILY_CLASSIFIED_COUNT");
-  return {...comparison,rows:comparison.after_close_research_eligible?accepted:[],production_eligible:false as const,decision_eligible:false as const,intraday_eligible:false as const};
+  return {...comparison,rows:comparison.after_close_research_eligible?accepted:[],symbol_rows:accepted,source_receipts:sourceReceipts??null,production_eligible:false as const,decision_eligible:false as const,intraday_eligible:false as const};
 }
 
 /**

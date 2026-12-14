@@ -5,6 +5,15 @@ import type {StableSnapshotRow} from "./stable-market-tools.ts";
 import {isOrdinaryStock} from "./mis-price-identity.ts";
 
 export const TPEX_OFFICIAL_CLOSE_URL="https://www.tpex.org.tw/web/stock/aftertrading/otc_quotes_no1430/stk_wn1430_result.php?l=zh-tw&o=data&se=EW";
+/** TPEx requires the target date as ROC year/month/day; a date-less URL silently returns the latest session. */
+export function tpexOfficialCloseUrl(date:string){
+  if(normalizeSnapshotDate(date)!==date)throw Error("TPEX_CLOSE_EXPECTED_DATE");
+  const [,year,month,day]=date.match(/^(\d{4})-(\d{2})-(\d{2})$/)??[];
+  if(!year)throw Error("TPEX_CLOSE_EXPECTED_DATE");
+  const url=new URL(TPEX_OFFICIAL_CLOSE_URL);
+  url.searchParams.set("d",`${Number(year)-1911}/${month}/${day}`);
+  return String(url);
+}
 export type VerifiedTpexSessionDate={trading_date:string;source:"TWSE official historical holiday schedule";guessed_calendar_day_substitution:false};
 const MAX_BYTES=4_000_000;
 const clean=(s:string)=>s.replace(/[\uFEFF\s]/g,"");
@@ -78,7 +87,7 @@ export function parseTpexOfficialClose(csv:string,date:string,requested:readonly
   const classified_of_requested=priceCoverage.classification_coverage;
   return {source:TPEX_OFFICIAL_CLOSE_URL,scope:"AFTER_CLOSE_ONLY" as const,date,header:fields,source_rows:seen.size,requested:requested.length,rows,verified_close,explicit_no_trade,missing:requested.filter(c=>!seen.has(c)),invalid,unexpected_ordinary:unexpectedOrdinary,unpriced_evidence,classified_of_requested,actual_trade_price_coverage_of_requested:priceCoverage.trade_price_coverage,classification_coverage_of_requested:priceCoverage.classification_coverage,classification_eligible:priceCoverage.classification_eligible,after_close_candidate_eligible:priceCoverage.trade_price_eligible,intraday_eligible:false as const,decision_eligible:false as const};
 }
-export type TpexOfficialCloseEvidence=ReturnType<typeof parseTpexOfficialClose>&{source_sha256?:string};
+export type TpexOfficialCloseEvidence=ReturnType<typeof parseTpexOfficialClose>&{source_sha256?:string;source_url?:string;bytes?:number};
 export function decodeTpexOfficialClose(bytes:Uint8Array){
   if(bytes.byteLength>MAX_BYTES)throw Error("TPEX_CLOSE_BODY_LIMIT");
   try{return new TextDecoder("utf-8",{fatal:true,ignoreBOM:false}).decode(bytes);}
@@ -86,14 +95,15 @@ export function decodeTpexOfficialClose(bytes:Uint8Array){
 }
 export async function loadTpexOfficialClose(date:string,requested:readonly string[],fetcher:typeof fetch=fetch,now=Date.now(),proof?:VerifiedTpexSessionDate):Promise<TpexOfficialCloseEvidence>{
   if(proof?!isVerifiedTpexCompletedSessionWindow(date,now,proof):!isTpexCloseWindow(date,now))throw Error("TPEX_CLOSE_WINDOW");
-  const r=await fetcher(TPEX_OFFICIAL_CLOSE_URL,{redirect:"manual",signal:AbortSignal.timeout(10_000),headers:{Accept:"text/csv,*/*","User-Agent":"taistock-mcp-stable-market/1.0"}});
+  const source_url=tpexOfficialCloseUrl(date);
+  const r=await fetcher(source_url,{redirect:"manual",signal:AbortSignal.timeout(10_000),headers:{Accept:"text/csv,*/*","User-Agent":"taistock-mcp-stable-market/1.0"}});
   if(!r.ok)throw Error("TPEX_CLOSE_HTTP_"+r.status);
   if(!r.body)throw Error("TPEX_CLOSE_BODY");
   const reader=r.body.getReader(),chunks:Uint8Array[]=[];let size=0;
   try{while(true){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>MAX_BYTES)throw Error("TPEX_CLOSE_BODY_LIMIT");chunks.push(value);}}
   finally{await reader.cancel().catch(()=>{});reader.releaseLock();}
   const bytes=new Uint8Array(size);let offset=0;for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.length;}
-  return {...parseTpexOfficialClose(decodeTpexOfficialClose(bytes),date,requested),source_sha256:Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes))).map(x=>x.toString(16).padStart(2,"0")).join("")};
+  return {...parseTpexOfficialClose(decodeTpexOfficialClose(bytes),date,requested),source_url,bytes:size,source_sha256:Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes))).map(x=>x.toString(16).padStart(2,"0")).join("")};
 }
 
 // Both official representations must agree; this is an independent research
@@ -123,6 +133,6 @@ export function compareTpexCompletedSession(csv:ReturnType<typeof parseTpexOffic
   }
   const priceCoverage=marketPriceCoverage({requested:roster.length,verifiedPrice:verified.length,noTrade:noTrade.length});
   const classified=priceCoverage.classified,ratio=priceCoverage.classification_coverage;
-  return {date,scope:"AFTER_CLOSE_RESEARCH_ONLY" as const,expected_roster_count:roster.length,verified_close:verified.length,explicit_no_trade:noTrade.length,classified,ratio,actual_trade_price_coverage:priceCoverage.trade_price_coverage,classification_coverage:priceCoverage.classification_coverage,classification_eligible:priceCoverage.classification_eligible,missing,mismatched,after_close_research_eligible:priceCoverage.trade_price_eligible,intraday_eligible:false as const,decision_eligible:false as const};
+  return {date,scope:"AFTER_CLOSE_RESEARCH_ONLY" as const,expected_roster_count:roster.length,verified_close:verified.length,explicit_no_trade:noTrade.length,verified_symbols:verified,no_trade_symbols:noTrade,classified,ratio,actual_trade_price_coverage:priceCoverage.trade_price_coverage,classification_coverage:priceCoverage.classification_coverage,classification_eligible:priceCoverage.classification_eligible,missing,mismatched,after_close_research_eligible:priceCoverage.trade_price_eligible,intraday_eligible:false as const,decision_eligible:false as const};
 }
 

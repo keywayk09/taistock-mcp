@@ -7,7 +7,7 @@ import {readFamilyCanonicalOhlc} from "./family-ohlc-read-bridge.ts";
 type Quote = Parameters<typeof inspectMarketPriceQuality>[0][number] & {symbol:string;last_updated:string|null};
 type Master = Parameters<typeof persistTpexMasterSnapshot>[1];
 type Target = {GITHUB_DATA_REPO?:string;GITHUB_DATA_BRANCH?:string};
-type OfficialCloseRead={quotes:Quote[];source_receipts:{json_sha256:string;csv_sha256:string|null}};
+type OfficialCloseRead={quotes:Quote[];source_receipts:{json_sha256:string|null;csv_sha256:string|null;json?:Record<string,unknown>;csv?:Record<string,unknown>};dual_source_qualified?:boolean;diagnostics?:{failure_class:string|null;[key:string]:unknown}};
 
 export async function runTpexIsolatedConsumerCycle(
   env: Env & Target,
@@ -59,7 +59,8 @@ export async function runTpexIsolatedConsumerCycle(
     &&inspectMarketSnapshotDate(rows,date).current_date_eligible&&(dependencies.sessionDate===date||taipeiSnapshotDate(dependencies.clock())===date);
   // A dependency's TRADE_VERIFIED label is not sufficient by itself. Keep
   // the isolated 98% gate restricted to finite, positive actual-trade fields.
-  const strictRows=exact?rows.filter(row=>row.price_status==="TRADE_VERIFIED"
+  const dualSourceQualified=source==="MIS"||(prices.status==="fulfilled"&&Array.isArray(prices.value)?true:(prices.status==="fulfilled"&&(prices.value as OfficialCloseRead).dual_source_qualified!==false));
+  const strictRows=exact&&dualSourceQualified?rows.filter(row=>row.price_status==="TRADE_VERIFIED"
     && typeof row.close==="number"&&Number.isFinite(row.close)&&row.close>0
     && typeof row.change_percent==="number"&&Number.isFinite(row.change_percent)
     && typeof row.trade_volume==="number"&&Number.isFinite(row.trade_volume)&&row.trade_volume>0
@@ -69,7 +70,8 @@ export async function runTpexIsolatedConsumerCycle(
     verified_price:verified,threshold:882,price_eligible:verified>=882,
     price_source:source,
     source_receipts:sourceReceipts,
-    price_status:exact?"EXACT_DATE":prices.status==="rejected"?"UNAVAILABLE":"IDENTITY_OR_DATE_UNVERIFIED",
+    source_diagnostics:source==="TPEX_OFFICIAL_CLOSE"&&prices.status==="fulfilled"&&!Array.isArray(prices.value)?(prices.value as OfficialCloseRead).diagnostics??null:null,
+    price_status:!dualSourceQualified?(prices.status==="fulfilled"?(prices.value as OfficialCloseRead).diagnostics?.failure_class??"DUAL_SOURCE_UNQUALIFIED":"UNAVAILABLE"):exact?"EXACT_DATE":prices.status==="rejected"?"UNAVAILABLE":"IDENTITY_OR_DATE_UNVERIFIED",
     mis_status:source==="MIS"?(exact?"EXACT_DATE":prices.status==="rejected"?"UNAVAILABLE":"IDENTITY_OR_DATE_UNVERIFIED"):"NOT_CALLED",
     ohlc_status:ohlc.status==="fulfilled"?ohlc.value.status:"UNAVAILABLE",
     canonical_write_allowed:false};
