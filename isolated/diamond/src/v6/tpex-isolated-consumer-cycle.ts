@@ -56,7 +56,17 @@ export async function runTpexIsolatedConsumerCycle(
     && typeof row.trade_volume==="number"&&Number.isFinite(row.trade_volume)&&row.trade_volume>0
     && typeof row.trade_value==="number"&&Number.isFinite(row.trade_value)&&row.trade_value>0):[];
   const verified=inspectMarketPriceQuality(strictRows,0.98,900).verified_price;
+  const dateDiagnostics=inspectMarketSnapshotDate(rows,date);
+  const misRowsReceived=rows.length;
+  const misUniqueSymbols=unique.size;
+  const misOutOfRosterRows=rows.filter(row=>!identities.has(row.symbol)).length;
+  const misDuplicateSymbols=misRowsReceived-misUniqueSymbols;
+  const misTradeVerifiedRows=rows.filter(row=>row.price_status==="TRADE_VERIFIED").length;
   return {status:"ISOLATED_CYCLE",date,master_content_hash:master.content_hash,
+    mis_rows_received:misRowsReceived,mis_unique_symbols:misUniqueSymbols,
+    mis_out_of_roster_rows:misOutOfRosterRows,mis_duplicate_symbols:misDuplicateSymbols,
+    mis_date_status:dateDiagnostics.date_status,mis_observed_dates:dateDiagnostics.observed_dates,
+    mis_undated_rows:dateDiagnostics.undated_rows,mis_trade_verified_rows:misTradeVerifiedRows,
     verified_price:verified,threshold:882,price_eligible:verified>=882,
     mis_status:exact?"EXACT_DATE":mis.status==="rejected"?"UNAVAILABLE":"IDENTITY_OR_DATE_UNVERIFIED",
     ohlc_status:ohlc.status==="fulfilled"?ohlc.value.status:"UNAVAILABLE",
