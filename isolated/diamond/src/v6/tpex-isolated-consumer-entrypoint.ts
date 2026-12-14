@@ -2,7 +2,7 @@ import { fetchOfficialMis } from "./official-isin-mis.ts";
 import { loadMisBatchesWithRecovery } from "./mis-batch-recovery.ts";
 import { resolveMisPriceIdentity } from "./mis-price-identity.ts";
 import { taipeiSnapshotDate } from "./market-snapshot-date.ts";
-import { loadTpexCompanyMasterJson } from "./tpex-company-master-recovery.ts";
+import { loadIsinRelayForOfficialTradingDate } from "./official-isin-roster.ts";
 import { TPEX_MASTER_SNAPSHOT_SCHEMA, type TpexMasterSnapshotRow } from "./tpex-company-master-store.ts";
 import { resolveLatestTwseTradingDate } from "./twse-trading-calendar-on-demand.ts";
 import { runTpexIsolatedConsumerCycle } from "./tpex-isolated-consumer-cycle.ts";
@@ -25,6 +25,7 @@ export type TpexConsumerEntrypointOptions = {
   clock?: () => number;
   fetcher?: typeof fetch;
   readOhlcEnv?: Env;
+  sessionDate?: string;
 };
 
 function batches<T>(rows: readonly T[], size: number): T[][] {
@@ -88,6 +89,7 @@ export async function runTpexIsolatedConsumerWithOfficialSources(
 ) {
   const clock = options.clock ?? Date.now;
   const fetcher = options.fetcher ?? fetch;
+  const sessionDate = options.sessionDate ?? taipeiSnapshotDate(clock());
   return runTpexIsolatedConsumerCycle(env, target, {
     clock,
     isOfficialTradingSession: async date => {
@@ -95,18 +97,19 @@ export async function runTpexIsolatedConsumerWithOfficialSources(
       return resolved.trading_date === date && resolved.guessed_calendar_day_substitution === false;
     },
     loadMaster: async date => {
-      const rows = await loadTpexCompanyMasterJson(date, fetcher);
-      if (rows.length !== TPEX_MASTER_EXPECTED) throw new Error("TPEX_CONSUMER_MASTER_NOT_FULL_900");
+      const roster = await loadIsinRelayForOfficialTradingDate("otc", date, fetcher, clock());
+      if (roster.publication_date !== date || roster.rows.length !== TPEX_MASTER_EXPECTED) throw new Error("TPEX_CONSUMER_MASTER_NOT_FULL_900");
       return {
         schema: TPEX_MASTER_SNAPSHOT_SCHEMA,
         session_date: date,
         captured_at: new Date(clock()).toISOString(),
-        source: "TPEX_OPENAPI" as const,
+        source: "TWSE_ISIN_RELAY" as const,
         primary_error: null,
-        rows,
+        rows: roster.rows.map(({ symbol, name, sector }) => ({ symbol, name, sector })),
       };
     },
-    fetchMis: rows => fetchExactDateTpexMis(rows, taipeiSnapshotDate(clock()), fetcher),
+    fetchMis: rows => fetchExactDateTpexMis(rows, sessionDate, fetcher),
+    sessionDate,
     readOhlcEnv: options.readOhlcEnv ?? env,
   }, symbol);
 }
