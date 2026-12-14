@@ -1,0 +1,100 @@
+import { writeFile, readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { runTpexIsolatedConsumerWithOfficialSources } from "../src/v6/tpex-isolated-consumer-entrypoint.ts";
+import { loadTpexMasterSnapshot } from "../src/v6/tpex-company-master-store.ts";
+import { resolveLatestTwseTradingDate } from "../src/v6/twse-trading-calendar-on-demand.ts";
+
+const REPO = "keywayk09/taistock-mcp";
+const BRANCH = "codex/diamond-r12-isolated-remote-e2e-20261215";
+const MASTER_MINIMUM = 900;
+const PRICE_THRESHOLD = 882;
+const mode = process.argv[2];
+if (!["cycle-1", "cycle-2"].includes(mode)) throw new Error("MODE_MUST_BE_CYCLE_1_OR_2");
+if (process.env.GITHUB_REPOSITORY !== REPO || process.env.GITHUB_REF_NAME !== BRANCH) throw new Error("ISOLATED_GITHUB_TARGET_MISMATCH");
+if (process.env.GITHUB_DATA_REPO !== REPO || process.env.GITHUB_DATA_BRANCH !== BRANCH) throw new Error("ISOLATED_DATA_TARGET_MISMATCH");
+const token = process.env.GITHUB_DATA_TOKEN ?? "";
+if (!token) throw new Error("GITHUB_DATA_TOKEN_REQUIRED");
+
+function taipeiParts(date) {
+  const p = Object.fromEntries(new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Taipei", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", hourCycle: "h23",
+  }).formatToParts(date).map(x => [x.type, x.value]));
+  return { date: `${p.year}-${p.month}-${p.day}`, hour: Number(p.hour) };
+}
+function shiftDate(iso, days) {
+  const value = new Date(`${iso}T00:00:00.000Z`);
+  value.setUTCDate(value.getUTCDate() + days);
+  return value.toISOString().slice(0, 10);
+}
+const now = new Date();
+const local = taipeiParts(now);
+const asOf = local.hour < 9 ? shiftDate(local.date, -1) : local.date;
+const calendar = await resolveLatestTwseTradingDate({ as_of: asOf });
+if (calendar.guessed_calendar_day_substitution || !calendar.trading_date) throw new Error("OFFICIAL_SESSION_DATE_UNVERIFIED");
+const sessionDate = calendar.trading_date;
+const clock = () => Date.parse(`${sessionDate}T07:30:00.000Z`); // 15:30 Asia/Taipei on the latest completed official session.
+const env = {
+  GITHUB_DATA_REPO: REPO,
+  GITHUB_DATA_BRANCH: BRANCH,
+  GITHUB_DATA_TOKEN: token,
+};
+const counter = { master: 0, mis: 0, calendar: 0, other: 0, failed: [] };
+const fetcher = async (input, init) => {
+  const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
+  if (url.hostname === "www.tpex.org.tw" && url.pathname === "/openapi/v1/mopsfin_t187ap03_O") counter.master++;
+  else if (url.hostname === "mis.twse.com.tw") counter.mis++;
+  else if (url.hostname === "www.twse.com.tw") counter.calendar++;
+  else counter.other++;
+  const response = await fetch(input, init);
+  if (!response.ok) counter.failed.push(`${url.hostname}:${response.status}`);
+  return response;
+};
+const markerPath = join(process.env.RUNNER_TEMP || "/tmp", "diamond-r12-cycle-1.json");
+let priorCycle = null;
+if (mode === "cycle-2") priorCycle = JSON.parse(await readFile(markerPath, "utf8"));
+const before = await loadTpexMasterSnapshot(env, sessionDate, { now: clock(), minimum: MASTER_MINIMUM });
+if (mode === "cycle-2") {
+  if (!before || before.rows.length !== MASTER_MINIMUM || before.content_hash !== priorCycle.master_hash) throw new Error("COLD_START_REMOTE_MASTER_READBACK_FAILED");
+}
+const result = await runTpexIsolatedConsumerWithOfficialSources(
+  env,
+  { repository: REPO, branch: BRANCH },
+  "2330",
+  { clock, fetcher, readOhlcEnv: {} },
+);
+if (result.status !== "ISOLATED_CYCLE" || result.date !== sessionDate || result.canonical_write_allowed !== false) {
+  throw new Error("CONSUMER_CYCLE_SCOPE_OR_WRITER_GUARD_FAILED");
+}
+const after = await loadTpexMasterSnapshot(env, sessionDate, { now: clock(), minimum: MASTER_MINIMUM });
+if (!after || after.rows.length !== MASTER_MINIMUM || after.content_hash !== result.master_content_hash) throw new Error("REMOTE_MASTER_PERSISTENCE_READBACK_FAILED");
+if (mode === "cycle-2" && counter.master !== 0) throw new Error("COLD_START_REFETCHED_MASTER_SOURCE");
+if (!counter.mis) throw new Error("OFFICIAL_MIS_ENDPOINT_NOT_CALLED");
+
+const record = {
+  mode,
+  date: result.date,
+  official_calendar_source: calendar.source,
+  official_calendar_mode: calendar.calendar_sources?.find(x => x.year === Number(sessionDate.slice(0, 4)))?.mode ?? "UNSPECIFIED",
+  master_rows: after.rows.length,
+  master_hash: after.content_hash,
+  master_source: after.source,
+  price_count: result.verified_price,
+  price_threshold: PRICE_THRESHOLD,
+  price_eligible: result.price_eligible === true && result.verified_price >= PRICE_THRESHOLD,
+  mis_status: result.mis_status,
+  mis_http_calls: counter.mis,
+  master_http_calls: counter.master,
+  calendar_http_calls: counter.calendar,
+  unrelated_official_http_calls: counter.other,
+  non_success_http_count: counter.failed.length,
+  ohlc_read: "NOT_CONNECTED_IN_DIAMOND_ISOLATION",
+  canonical_write_allowed: result.canonical_write_allowed,
+};
+console.log(JSON.stringify(record));
+if (mode === "cycle-1") await writeFile(markerPath, JSON.stringify(record), { encoding: "utf8", mode: 0o600 });
+else {
+  if (priorCycle.date !== sessionDate || !priorCycle.price_eligible || !record.price_eligible) {
+    throw new Error("REAL_MIS_THRESHOLD_NOT_MET_IN_BOTH_CYCLES");
+  }
+  console.log("DIAMOND_R12_REAL_REMOTE_ACCEPTANCE=PASS");
+}

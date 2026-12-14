@@ -5,8 +5,9 @@ on:
     branches:
       - codex/diamond-r12-isolated-remote-e2e-20261215
     paths:
-      - tests/diamond-r12-isolated-remote-e2e.mjs
+      - isolated/diamond/tests/diamond-r12-isolated-remote-e2e.mjs
       - .github/workflows/diamond-r12-isolated-remote-e2e.yml
+      - isolated/diamond/src/v6/**
   workflow_dispatch:
 
 permissions:
@@ -38,10 +39,10 @@ jobs:
           GITHUB_DATA_REPO: keywayk09/taistock-mcp
           GITHUB_DATA_BRANCH: ${{ github.ref_name }}
           GITHUB_DATA_TOKEN: ${{ github.token }}
-        run: node --experimental-strip-types tests/diamond-r12-isolated-remote-e2e.mjs cycle-1
+        run: node --experimental-strip-types isolated/diamond/tests/diamond-r12-isolated-remote-e2e.mjs cycle-1
       - name: Cold-start readback and run cycle 2
         env:
           GITHUB_DATA_REPO: keywayk09/taistock-mcp
           GITHUB_DATA_BRANCH: ${{ github.ref_name }}
           GITHUB_DATA_TOKEN: ${{ github.token }}
-        run: node --experimental-strip-types tests/diamond-r12-isolated-remote-e2e.mjs cycle-2
+        run: node --experimental-strip-types isolated/diamond/tests/diamond-r12-isolated-remote-e2e.mjs cycle-2
