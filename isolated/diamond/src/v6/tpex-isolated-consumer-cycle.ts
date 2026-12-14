@@ -32,13 +32,17 @@ export async function runTpexIsolatedConsumerCycle(
   if (!/^\d{4,6}$/.test(symbol)) throw Error("TPEX_CONSUMER_SYMBOL");
   if (!await dependencies.isOfficialTradingSession(date)) return {status:"SKIPPED_OFF_SESSION",date};
 
-  const cached=await loadTpexMasterSnapshot(env,date,{now,minimum:900});
+  // Completed-session reads may reuse the immutable identity snapshot for the
+  // same officially resolved date. This does not relax quote freshness or any
+  // MIS/live-source path; the store key still binds the exact session date.
+  const masterMaxAgeMs=dependencies.fetchOfficialClose?30*24*60*60_000:undefined;
+  const cached=await loadTpexMasterSnapshot(env,date,{now,minimum:900,maxAgeMs:masterMaxAgeMs});
   if (!cached) {
     const master=await dependencies.loadMaster(date);
     if (master.session_date!==date||master.rows.length!==900) throw Error("TPEX_CONSUMER_MASTER_SCOPE");
     await persistTpexMasterSnapshot(env,master,900);
   }
-  const master=await loadTpexMasterSnapshot(env,date,{now:dependencies.clock(),minimum:900});
+  const master=await loadTpexMasterSnapshot(env,date,{now:dependencies.clock(),minimum:900,maxAgeMs:masterMaxAgeMs});
   if (!master||master.rows.length!==900) throw Error("TPEX_CONSUMER_MASTER_READBACK");
 
   // The OHLC read is independent of price coverage and uses its own read-only binding.

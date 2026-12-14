@@ -4,6 +4,7 @@ import { runTpexIsolatedConsumerWithOfficialSources } from "../src/v6/tpex-isola
 import { runTpexIsolatedConsumerCycle } from "../src/v6/tpex-isolated-consumer-cycle.ts";
 import { resetTwseTradingCalendarCacheForTests } from "../src/v6/twse-trading-calendar-on-demand.ts";
 import { createIsinRelayEnvelope } from "../src/v6/official-isin-roster.ts";
+import { persistTpexMasterSnapshot } from "../src/v6/tpex-company-master-store.ts";
 
 const DATE = "2026-12-14";
 const NOW = Date.UTC(2026, 11, 14, 3, 0, 0);
@@ -115,11 +116,12 @@ test("stale MIS dates are rejected by the exact-date gate", async () => {
 
 test("official completed-session provider bypasses MIS and reports source receipts only", async()=>{
   const {env}=makeEnv();
+  const seededRows=Array.from({length:900},(_,index)=>({symbol:String(1000+index),name:`測試公司${index}`,sector:"01"}));
+  await persistTpexMasterSnapshot(env,{session_date:DATE,captured_at:new Date(NOW-2*60*60_000).toISOString(),
+    source:"TPEX_OPENAPI",primary_error:null,rows:seededRows},900);
   const result=await runTpexIsolatedConsumerCycle(env,{repository:REPOSITORY,branch:BRANCH},{
     clock:()=>NOW,sessionDate:DATE,isOfficialTradingSession:async()=>true,
-    loadMaster:async date=>({schema:"diamond-tpex-company-master-snapshot/v1",session_date:date,
-      captured_at:new Date(NOW).toISOString(),source:"TPEX_OPENAPI",primary_error:null,
-      rows:Array.from({length:900},(_,index)=>({symbol:String(1000+index),name:`測試公司${index}`,sector:"01"}))}),
+    loadMaster:async()=>{throw new Error("same-date persisted master must be reused");},
     fetchMis:async()=>{throw new Error("MIS must not be called");},
     fetchOfficialClose:async rows=>({quotes:rows.map(row=>({symbol:row.symbol,source_market:"otc",last_updated:DATE,
       close:10.5,change_percent:5,trade_volume:100,trade_value:1050,price_status:"TRADE_VERIFIED"})),

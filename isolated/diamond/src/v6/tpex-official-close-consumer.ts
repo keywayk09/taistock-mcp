@@ -2,7 +2,8 @@ import {taipeiSnapshotDate} from "./market-snapshot-date.ts";
 import {loadIsinRelayForOfficialTradingDate} from "./official-isin-roster.ts";
 import {TPEX_MASTER_SNAPSHOT_SCHEMA} from "./tpex-company-master-store.ts";
 import {resolveLatestTwseTradingDate} from "./twse-trading-calendar-on-demand.ts";
-import {loadTpexCompletedSessionForVerifiedDate} from "./tpex-official-daily-snapshot.ts";
+import {probeTpexDaily,qualifyTpexCompletedSession} from "./tpex-official-daily-snapshot.ts";
+import {loadTpexOfficialClose} from "./tpex-official-close.ts";
 import {runTpexIsolatedConsumerCycle} from "./tpex-isolated-consumer-cycle.ts";
 
 const EXPECTED=900;
@@ -29,7 +30,12 @@ export async function runTpexOfficialCloseConsumer(
     // This branch is wholly independent from MIS. It accepts only the official
     // TPEx round-lot, non-fixed-price completed-session JSON+CSV agreement.
     fetchOfficialClose:async masterRows=>{
-      const qualified=await loadTpexCompletedSessionForVerifiedDate(date,proof,undefined,undefined,undefined,clock,fetcher);
+      const [json,csv]=await Promise.all([
+        probeTpexDaily(date,fetcher,clock,proof),
+        loadTpexOfficialClose(date,masterRows.map(row=>row.symbol),fetcher,clock(),proof),
+      ]);
+      if(json.status!=="OBSERVED"||json.date!==date)throw Error("TPEX_OFFICIAL_CLOSE_JSON_UNAVAILABLE");
+      const qualified=qualifyTpexCompletedSession(csv,json.rows,masterRows,date,clock(),900,proof);
       if(qualified.expected_roster_count!==EXPECTED||!qualified.after_close_research_eligible||qualified.rows.length!==qualified.classified)throw Error("TPEX_OFFICIAL_CLOSE_COVERAGE_OR_SCOPE");
       const expectedIds=new Set(masterRows.map(row=>row.symbol));
       if(qualified.rows.some(row=>!expectedIds.has(row.symbol)))throw Error("TPEX_OFFICIAL_CLOSE_MASTER_IDENTITY");
