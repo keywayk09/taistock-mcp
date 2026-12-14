@@ -3,7 +3,7 @@ import { listIndexedRecords, putIndexedImmutableRecord, sha256Hex, stableJson } 
 export const TPEX_MASTER_SNAPSHOT_SCHEMA = "diamond-tpex-company-master-snapshot/v1";
 export const TPEX_MASTER_SNAPSHOT_COLLECTION = "diamond/tpex-company-master-snapshots/v1";
 export const TPEX_MASTER_SNAPSHOT_MAX_AGE_MS = 5 * 60_000;
-export type TpexMasterSnapshotSource = "MOPSFIN" | "TPEX_RELAY" | "TPEX_OPENAPI";
+export type TpexMasterSnapshotSource = "MOPSFIN" | "TPEX_RELAY" | "TPEX_OPENAPI" | "TWSE_ISIN_RELAY";
 export type TpexMasterSnapshotRow = { symbol: string; name: string; sector: string };
 export type TpexMasterSnapshot = {
   schema: typeof TPEX_MASTER_SNAPSHOT_SCHEMA;
@@ -48,7 +48,7 @@ export async function persistTpexMasterSnapshot(
 ) {
   if (!validDate(input.session_date)) throw new Error("TPEX_MASTER_SNAPSHOT_DATE");
   if (!Number.isFinite(Date.parse(input.captured_at))) throw new Error("TPEX_MASTER_SNAPSHOT_CAPTURE_TIME");
-  if (!["MOPSFIN", "TPEX_RELAY", "TPEX_OPENAPI"].includes(input.source)) throw new Error("TPEX_MASTER_SNAPSHOT_SOURCE");
+  if (!["MOPSFIN", "TPEX_RELAY", "TPEX_OPENAPI", "TWSE_ISIN_RELAY"].includes(input.source)) throw new Error("TPEX_MASTER_SNAPSHOT_SOURCE");
   if (!validateRows(input.rows, minimum)) throw new Error("TPEX_MASTER_SNAPSHOT_COVERAGE_OR_IDENTITY");
   const body: SnapshotBody = {
     schema: TPEX_MASTER_SNAPSHOT_SCHEMA,
@@ -87,7 +87,7 @@ export async function loadTpexMasterSnapshot(
   if (!records.length) return null;
   const value = records[0] as TpexMasterSnapshot;
   if (value.schema !== TPEX_MASTER_SNAPSHOT_SCHEMA || value.session_date !== sessionDate
-    || !["MOPSFIN", "TPEX_RELAY", "TPEX_OPENAPI"].includes(value.source)
+    || !["MOPSFIN", "TPEX_RELAY", "TPEX_OPENAPI", "TWSE_ISIN_RELAY"].includes(value.source)
     || !Number.isFinite(Date.parse(value.captured_at)) || !validateRows(value.rows, minimum)
     || !/^[0-9a-f]{64}$/.test(value.content_hash)) {
     throw new Error("TPEX_MASTER_SNAPSHOT_CORRUPT");
