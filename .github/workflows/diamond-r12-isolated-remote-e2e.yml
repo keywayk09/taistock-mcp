@@ -4,9 +4,11 @@ on:
   push:
     branches:
       - codex/diamond-r12-isolated-remote-e2e-20261215
+    # This legacy full-suite workflow is opt-in. Keep ordinary isolated
+    # Consumer changes on the dedicated, narrow TPEx workflow to avoid
+    # rerunning MIS/OHLC/CAS regressions on every source push.
     paths:
-      - isolated/diamond/tests/**
-      - isolated/diamond/src/v6/**
+      - isolated/diamond/tests/diamond-r12-isolated-remote-e2e.mjs
       - .github/workflows/diamond-r12-isolated-remote-e2e.yml
   workflow_dispatch:
     inputs:
@@ -35,7 +37,7 @@ concurrency:
 
 jobs:
   validate:
-    if: github.repository == 'keywayk09/taistock-mcp' && github.ref_name == 'codex/diamond-r12-isolated-remote-e2e-20261215'
+    if: github.repository == 'keywayk09/taistock-mcp' && github.ref_name == 'codex/diamond-r12-isolated-remote-e2e-20261215' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[r12-legacy-ci]'))
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
