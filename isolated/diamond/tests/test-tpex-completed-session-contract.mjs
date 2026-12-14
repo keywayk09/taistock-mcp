@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {isTpexCloseWindow,isVerifiedTpexCompletedSessionWindow} from "../src/v6/tpex-official-close.ts";
+import {tpexCompletedSessionCalendarAsOf} from "../src/v6/tpex-official-close-consumer.ts";
 
 const date="2026-12-14";
 const beforeToday=Date.UTC(2026,11,15,1,0,0);
@@ -18,4 +19,9 @@ test("unverified, mismatched, guessed, future and weekend dates fail closed",()=
 test("existing same-day 14:00 gate is unchanged",()=>{
   assert.equal(isTpexCloseWindow("2026-12-15",Date.UTC(2026,11,15,5,59,0)),false);
   assert.equal(isTpexCloseWindow("2026-12-15",Date.UTC(2026,11,15,6,0,0)),true);
+});
+test("completed-session calendar upper bound respects Taipei 14:00 close",()=>{
+  assert.equal(tpexCompletedSessionCalendarAsOf(Date.UTC(2026,11,15,5,59,0)),"2026-12-14");
+  assert.equal(tpexCompletedSessionCalendarAsOf(Date.UTC(2026,11,15,6,0,0)),"2026-12-15");
+  assert.equal(tpexCompletedSessionCalendarAsOf(Date.UTC(2027,0,1,1,0,0)),"2026-12-31");
 });

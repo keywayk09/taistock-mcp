@@ -1,4 +1,3 @@
-import {taipeiSnapshotDate} from "./market-snapshot-date.ts";
 import {loadIsinRelayForOfficialTradingDate} from "./official-isin-roster.ts";
 import {TPEX_MASTER_SNAPSHOT_SCHEMA} from "./tpex-company-master-store.ts";
 import {resolveLatestTwseTradingDate} from "./twse-trading-calendar-on-demand.ts";
@@ -7,6 +6,12 @@ import {loadTpexOfficialClose} from "./tpex-official-close.ts";
 import {runTpexIsolatedConsumerCycle} from "./tpex-isolated-consumer-cycle.ts";
 
 const EXPECTED=900;
+/** Date upper bound for choosing a completed session, using Taipei's 14:00 close boundary. */
+export function tpexCompletedSessionCalendarAsOf(now:number){
+  const local=new Date(now+8*60*60_000);
+  const offset=local.getUTCHours()<14?-1:0;
+  return new Date(Date.UTC(local.getUTCFullYear(),local.getUTCMonth(),local.getUTCDate()+offset)).toISOString().slice(0,10);
+}
 export async function runTpexOfficialCloseConsumer(
   env:Env,
   target:{repository:string;branch:string},
@@ -14,7 +19,7 @@ export async function runTpexOfficialCloseConsumer(
   options:{clock?:()=>number;fetcher?:typeof fetch;readOhlcEnv?:Env}={},
 ) {
   const clock=options.clock??Date.now,fetcher=options.fetcher??fetch;
-  const resolved=await resolveLatestTwseTradingDate({as_of:taipeiSnapshotDate(clock()),fetcher});
+  const resolved=await resolveLatestTwseTradingDate({as_of:tpexCompletedSessionCalendarAsOf(clock()),fetcher});
   if(resolved.guessed_calendar_day_substitution!==false)throw Error("TPEX_COMPLETED_SESSION_CALENDAR_GUESS");
   const date=resolved.trading_date;
   const proof={trading_date:date,source:resolved.source,guessed_calendar_day_substitution:resolved.guessed_calendar_day_substitution} as const;
