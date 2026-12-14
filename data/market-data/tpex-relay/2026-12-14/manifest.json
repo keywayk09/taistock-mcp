@@ -1,0 +1,28 @@
+{
+  "canonical_storage": "keywayk09/tv-papertrader main/data",
+  "capture_errors": {
+    "margin": "RuntimeError: TPEX_MARGIN_OPENAPI_source_date_mismatch:2026-12-11",
+    "sbl_balance": "RuntimeError: TPEX_SBL_MODERN_exact_date_empty",
+    "sbl_volume": "RuntimeError: TPEX_SBL_MODERN_exact_date_empty"
+  },
+  "captured_at_utc": "2026-12-14T09:35:12.974321Z",
+  "datasets": {
+    "institutional": {
+      "endpoint": "https://www.tpex.org.tw/www/zh-tw/insti/dailyTrade?type=Daily&sect=EW&date=115%2F12%2F14&id=&response=json",
+      "file": "institutional.json",
+      "row_count": 887,
+      "sha256": "6d4f90236ae74f24ff80443062040923bda98406d1facce24cc58cfb9b699118",
+      "source_date": "2026-12-14"
+    }
+  },
+  "missing_datasets": [
+    "margin",
+    "sbl_balance",
+    "sbl_volume"
+  ],
+  "schema": "TPEX_OFFICIAL_RELAY_V2",
+  "source_owner": "TPEx",
+  "status": "PARTIAL",
+  "trade_date": "2026-12-14",
+  "transport": "GitHub hosted runner exact-date official TPEx JSON API with legacy official fallback"
+}
