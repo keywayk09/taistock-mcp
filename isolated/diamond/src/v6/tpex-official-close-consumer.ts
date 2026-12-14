@@ -1,5 +1,5 @@
 import {taipeiSnapshotDate} from "./market-snapshot-date.ts";
-import {loadTpexCompanyMasterJson} from "./tpex-company-master-recovery.ts";
+import {loadIsinRelayForOfficialTradingDate} from "./official-isin-roster.ts";
 import {TPEX_MASTER_SNAPSHOT_SCHEMA} from "./tpex-company-master-store.ts";
 import {resolveLatestTwseTradingDate} from "./twse-trading-calendar-on-demand.ts";
 import {loadTpexCompletedSessionForVerifiedDate} from "./tpex-official-daily-snapshot.ts";
@@ -21,9 +21,10 @@ export async function runTpexOfficialCloseConsumer(
     clock,sessionDate:date,
     isOfficialTradingSession:async requested=>requested===date,
     loadMaster:async requested=>{
-      const rows=await loadTpexCompanyMasterJson(requested,fetcher);
-      if(rows.length!==EXPECTED)throw Error("TPEX_OFFICIAL_CLOSE_MASTER_NOT_FULL_900");
-      return {schema:TPEX_MASTER_SNAPSHOT_SCHEMA,session_date:requested,captured_at:new Date(clock()).toISOString(),source:"TPEX_OPENAPI" as const,primary_error:null,rows};
+      const roster=await loadIsinRelayForOfficialTradingDate("otc",requested,fetcher,clock());
+      if(roster.publication_date!==requested||roster.rows.length!==EXPECTED)throw Error("TPEX_OFFICIAL_CLOSE_MASTER_NOT_FULL_900");
+      return {schema:TPEX_MASTER_SNAPSHOT_SCHEMA,session_date:requested,captured_at:new Date(clock()).toISOString(),source:"TWSE_ISIN_RELAY" as const,primary_error:null,
+        rows:roster.rows.map(({symbol,name,sector})=>({symbol,name,sector}))};
     },
     // This branch is wholly independent from MIS. It accepts only the official
     // TPEx round-lot, non-fixed-price completed-session JSON+CSV agreement.
