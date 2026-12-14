@@ -75,7 +75,7 @@ const fetcher = async (input, init) => {
     const sha256 = createHash("sha256").update(raw).digest("hex");
     await writeFile(join(receiptDir, name), raw, { mode: 0o600 });
     const receipt = { file: name, sha256, bytes: raw.byteLength, http_status: response.status };
-    await appendFile(join(receiptDir, "manifest.jsonl"), JSON.stringify(receipt) + "\\n", { encoding: "utf8", mode: 0o600 });
+    await appendFile(join(receiptDir, "manifest.jsonl"), JSON.stringify(receipt) + "\n", { encoding: "utf8", mode: 0o600 });
     counter.mis_receipts.push(receipt);
   }
   if (!response.ok) counter.failed.push(`${url.hostname}:${response.status}`);

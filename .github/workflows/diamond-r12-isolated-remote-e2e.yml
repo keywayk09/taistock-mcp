@@ -49,6 +49,8 @@ jobs:
         run: npm run type-check
       - name: Typecheck isolated Consumer dependency closure
         run: npx tsc --noEmit --project isolated/diamond/tsconfig.json
+      - name: Syntax check live harness
+        run: node --check isolated/diamond/tests/diamond-r12-isolated-remote-e2e.mjs
       - name: Candidate price coverage tests
         run: node --experimental-strip-types --test isolated/diamond/tests/test-tpex-isolated-price-coverage.mjs
       - name: Existing MIS roster regression
