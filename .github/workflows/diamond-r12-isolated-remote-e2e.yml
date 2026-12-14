@@ -1,0 +1,47 @@
+name: Diamond R12 isolated remote acceptance
+
+on:
+  push:
+    branches:
+      - codex/diamond-r12-isolated-remote-e2e-20261215
+    paths:
+      - tests/diamond-r12-isolated-remote-e2e.mjs
+      - .github/workflows/diamond-r12-isolated-remote-e2e.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: diamond-r12-isolated-remote-e2e
+  cancel-in-progress: false
+
+jobs:
+  isolated-remote-e2e:
+    if: github.repository == 'keywayk09/taistock-mcp' && github.ref_name == 'codex/diamond-r12-isolated-remote-e2e-20261215'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout isolated candidate
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Select Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Run cycle 1 with official MIS and GitHub CAS
+        env:
+          GITHUB_DATA_REPO: keywayk09/taistock-mcp
+          GITHUB_DATA_BRANCH: ${{ github.ref_name }}
+          GITHUB_DATA_TOKEN: ${{ github.token }}
+        run: node --experimental-strip-types tests/diamond-r12-isolated-remote-e2e.mjs cycle-1
+      - name: Cold-start readback and run cycle 2
+        env:
+          GITHUB_DATA_REPO: keywayk09/taistock-mcp
+          GITHUB_DATA_BRANCH: ${{ github.ref_name }}
+          GITHUB_DATA_TOKEN: ${{ github.token }}
+        run: node --experimental-strip-types tests/diamond-r12-isolated-remote-e2e.mjs cycle-2
