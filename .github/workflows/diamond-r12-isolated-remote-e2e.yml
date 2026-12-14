@@ -1,14 +1,25 @@
-name: Diamond R12 isolated remote acceptance
+name: Diamond R12 isolated validation and gated remote acceptance
 
 on:
   push:
     branches:
       - codex/diamond-r12-isolated-remote-e2e-20261215
     paths:
-      - isolated/diamond/tests/diamond-r12-isolated-remote-e2e.mjs
-      - .github/workflows/diamond-r12-isolated-remote-e2e.yml
+      - isolated/diamond/tests/**
       - isolated/diamond/src/v6/**
+      - .github/workflows/diamond-r12-isolated-remote-e2e.yml
   workflow_dispatch:
+    inputs:
+      confirm_current_mis_quota:
+        description: "Confirm MIS request quota and policy have been checked for this run"
+        type: boolean
+        required: true
+        default: false
+      authorize_live_mis:
+        description: "Authorize the live MIS calls in this run"
+        type: boolean
+        required: true
+        default: false
 
 permissions:
   contents: read
@@ -18,8 +29,38 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  isolated-remote-e2e:
+  validate:
     if: github.repository == 'keywayk09/taistock-mcp' && github.ref_name == 'codex/diamond-r12-isolated-remote-e2e-20261215'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout isolated candidate
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Select Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install repository dependencies without lockfile writes or scripts
+        run: npm install --ignore-scripts --no-package-lock --no-audit --no-fund
+      - name: Full project typecheck
+        run: npm run type-check
+      - name: Typecheck isolated Consumer dependency closure
+        run: npx tsc --noEmit --strict --skipLibCheck --target es2022 --module es2022 --moduleResolution bundler --allowImportingTsExtensions worker-configuration.d.ts isolated/diamond/src/v6/tpex-isolated-price-coverage.ts isolated/diamond/src/v6/tpex-isolated-consumer-cycle.ts isolated/diamond/src/v6/tpex-isolated-consumer-entrypoint.ts
+      - name: Candidate price coverage tests
+        run: node --experimental-strip-types --test isolated/diamond/tests/test-tpex-isolated-price-coverage.mjs
+      - name: Existing MIS roster regression
+        run: node --experimental-strip-types tests/official-isin-roster-release.test.ts
+      - name: Existing OHLC read bridge regression
+        run: node --experimental-strip-types tests/family-ohlc-read-bridge.test.ts
+      - name: Existing GitHub CAS regression
+        run: node --experimental-strip-types tests/github-data-store-token.test.ts
+
+  live-acceptance:
+    needs: validate
+    if: github.event_name == 'workflow_dispatch' && inputs.confirm_current_mis_quota == true && inputs.authorize_live_mis == true && needs.validate.result == 'success' && github.repository == 'keywayk09/taistock-mcp' && github.ref_name == 'codex/diamond-r12-isolated-remote-e2e-20261215'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -46,3 +87,11 @@ jobs:
           GITHUB_DATA_BRANCH: ${{ github.ref_name }}
           GITHUB_DATA_TOKEN: ${{ github.token }}
         run: node --experimental-strip-types isolated/diamond/tests/diamond-r12-isolated-remote-e2e.mjs cycle-2
+      - name: Retain raw MIS responses and per-symbol failure evidence
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: diamond-r12-mis-failure-evidence-${{ github.run_id }}
+          path: ${{ runner.temp }}/diamond-r12-mis-receipts/
+          if-no-files-found: warn
+          retention-days: 1

@@ -1,4 +1,5 @@
-import { writeFile, readFile } from "node:fs/promises";
+import { writeFile, readFile, mkdir, appendFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { runTpexIsolatedConsumerWithOfficialSources } from "../src/v6/tpex-isolated-consumer-entrypoint.ts";
 import { loadTpexMasterSnapshot } from "../src/v6/tpex-company-master-store.ts";
@@ -14,6 +15,8 @@ if (process.env.GITHUB_REPOSITORY !== REPO || process.env.GITHUB_REF_NAME !== BR
 if (process.env.GITHUB_DATA_REPO !== REPO || process.env.GITHUB_DATA_BRANCH !== BRANCH) throw new Error("ISOLATED_DATA_TARGET_MISMATCH");
 const token = process.env.GITHUB_DATA_TOKEN ?? "";
 if (!token) throw new Error("GITHUB_DATA_TOKEN_REQUIRED");
+const receiptDir = join(process.env.RUNNER_TEMP || "/tmp", "diamond-r12-mis-receipts");
+await mkdir(receiptDir, { recursive: true, mode: 0o700 });
 
 function taipeiParts(date) {
   const p = Object.fromEntries(new Intl.DateTimeFormat("en-CA", {
@@ -38,7 +41,7 @@ const env = {
   GITHUB_DATA_BRANCH: BRANCH,
   GITHUB_DATA_TOKEN: token,
 };
-const counter = { master: 0, mis: 0, mis_success: 0, calendar: 0, other: 0, failed: [] };
+const counter = { master: 0, mis: 0, mis_success: 0, calendar: 0, other: 0, failed: [], mis_receipts: [] };
 const fetcher = async (input, init) => {
   const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
   if (url.hostname === "raw.githubusercontent.com" && url.pathname.endsWith(`/data/market-data/tpex-relay/${sessionDate}/isin-otc-v1.json`)) {
@@ -66,6 +69,15 @@ const fetcher = async (input, init) => {
   else if (url.hostname === "www.twse.com.tw") counter.calendar++;
   else counter.other++;
   const response = await fetch(input, init);
+  if (url.hostname === "mis.twse.com.tw") {
+    const raw = Buffer.from(await response.clone().arrayBuffer());
+    const name = `mis-${String(counter.mis_receipts.length + 1).padStart(3, "0")}.body`;
+    const sha256 = createHash("sha256").update(raw).digest("hex");
+    await writeFile(join(receiptDir, name), raw, { mode: 0o600 });
+    const receipt = { file: name, sha256, bytes: raw.byteLength, http_status: response.status };
+    await appendFile(join(receiptDir, "manifest.jsonl"), JSON.stringify(receipt) + "\\n", { encoding: "utf8", mode: 0o600 });
+    counter.mis_receipts.push(receipt);
+  }
   if (!response.ok) counter.failed.push(`${url.hostname}:${response.status}`);
   if (url.hostname === "mis.twse.com.tw" && response.ok) counter.mis_success++;
   return response;
@@ -111,6 +123,10 @@ const record = {
   mis_observed_dates: result.mis_observed_dates,
   mis_undated_rows: result.mis_undated_rows,
   mis_trade_verified_rows: result.mis_trade_verified_rows,
+  mis_no_trade: result.mis_no_trade,
+  mis_unknown_price: result.mis_unknown_price,
+  mis_coverage_counts: result.mis_coverage_counts,
+  mis_response_receipts: counter.mis_receipts,
   mis_http_calls: counter.mis,
   mis_successful_http_calls: counter.mis_success,
   official_isin_relay_http_calls: counter.master,
@@ -120,6 +136,7 @@ const record = {
   ohlc_read: "NOT_CONNECTED_IN_DIAMOND_ISOLATION",
   canonical_write_allowed: result.canonical_write_allowed,
 };
+await writeFile(join(receiptDir, `cycle-${mode}.json`), JSON.stringify({ ...record, mis_symbol_reasons: result.mis_symbol_reasons }, null, 2), { encoding: "utf8", mode: 0o600 });
 console.log(JSON.stringify(record));
 if (mode === "cycle-1") await writeFile(markerPath, JSON.stringify(record), { encoding: "utf8", mode: 0o600 });
 else {

@@ -13,6 +13,7 @@ const TPEX_MASTER_EXPECTED = 900;
 
 type TpexMisQuote = {
   symbol: string;
+  source_market: string;
   last_updated: string | null;
   close: number | null;
   change_percent: number | null;
@@ -67,6 +68,7 @@ async function fetchExactDateTpexMis(
     const lastUpdated = [sourceDate, sourceTime].filter(Boolean).join(" ") || null;
     return {
       symbol: String(item.c ?? "").trim(),
+      source_market: String(item.ex ?? ""),
       last_updated: lastUpdated,
       close: quote.close,
       change_percent: quote.change_percent,

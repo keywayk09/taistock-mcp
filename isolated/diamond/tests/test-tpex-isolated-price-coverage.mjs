@@ -1,0 +1,12 @@
+import test from 'node:test';import assert from 'node:assert/strict';
+import {classifyIsolatedTpexPrices as classify} from './tpex-isolated-price-coverage.ts';
+const roster=Array.from({length:900},(_,i)=>String(1000+i)),date='2026-12-14';
+const quote=(symbol,extra={})=>({symbol,source_market:'otc',last_updated:date,price_status:'TRADE_VERIFIED',close:10,change_percent:0,trade_volume:1000,trade_value:10000,...extra});
+const run=(rows,session=true)=>classify(rows,roster,date,session);
+test('one invalid date, duplicate, outside roster and wrong exchange do not clear healthy rows',()=>{const rows=roster.map(s=>quote(s));rows[0].last_updated=null;rows[1].source_market='tse';rows.push(quote(roster[2]),quote('9999'));let r=run(rows);assert.equal(r.verified_price,897);assert.equal(r.out_of_roster_rows,1);assert.equal(r.counts.DUPLICATE,1);assert.equal(r.counts.DATE_INVALID,1);assert.equal(r.counts.MARKET_INVALID,1);assert.equal(r.price_eligible,true)});
+test('882 passes, 881 fails, missing not no trade',()=>{assert.equal(run(roster.slice(0,882).map(s=>quote(s))).price_eligible,true);let r=run(roster.slice(0,881).map(s=>quote(s)));assert.equal(r.price_eligible,false);assert.equal(r.counts.MISSING,19)});
+test('no trade is not actual price',()=>{let rows=roster.map((s,i)=>i<881?quote(s):quote(s,{price_status:'NO_TRADE',close:null,trade_volume:0,trade_value:0}));let r=run(rows);assert.equal(r.no_trade,19);assert.equal(r.verified_price,881);assert.equal(r.price_eligible,false)});
+test('stale/future date and nonfinite price rejected',()=>{let r=run([quote(roster[0],{last_updated:'2026-12-13'}),quote(roster[1],{last_updated:'2026-12-15'}),quote(roster[2],{close:Infinity}),quote(roster[3])]);assert.equal(r.verified_price,1);assert.equal(r.counts.DATE_INVALID,2);assert.equal(r.counts.PRICE_UNAVAILABLE_OR_INVALID,1)});
+test('session invalid rejects all even with good rows',()=>assert.equal(run(roster.map(s=>quote(s)),false).verified_price,0));
+test('roster duplicate and invalid date rejected',()=>{assert.throws(()=>classify([],Array(900).fill('1000'),date,true));assert.throws(()=>classify([],roster,'2026-02-30',true))});
+test('missing trade fields and no-trade spoof rejected',()=>{let r=run([quote(roster[0],{change_percent:null}),quote(roster[1],{trade_value:0}),quote(roster[2],{price_status:'NO_TRADE',trade_volume:0}),quote(roster[3],{last_updated:'1151214 13:30:00'})]);assert.equal(r.verified_price,1);assert.equal(r.no_trade,0)});
