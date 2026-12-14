@@ -23,7 +23,9 @@ export async function runTpexIsolatedConsumerCycle(
   if (!target.repository || !target.branch || /^(main|master|market-data-relay)$/i.test(target.branch)
     || env.GITHUB_DATA_REPO!==target.repository || env.GITHUB_DATA_BRANCH!==target.branch) throw Error("TPEX_ISOLATED_TARGET");
   const now=dependencies.clock();
-  const date=taipeiSnapshotDate(now);
+  const currentDate=taipeiSnapshotDate(now);
+  const date=dependencies.sessionDate??currentDate;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || date>currentDate) throw Error("TPEX_CONSUMER_SESSION_DATE");
   if (!/^\d{4,6}$/.test(symbol)) throw Error("TPEX_CONSUMER_SYMBOL");
   if (!await dependencies.isOfficialTradingSession(date)) return {status:"SKIPPED_OFF_SESSION",date};
 
@@ -45,7 +47,7 @@ export async function runTpexIsolatedConsumerCycle(
   const identities=new Set(master.rows.map(row=>row.symbol));
   const unique=new Set(rows.map(row=>row.symbol));
   const exact=rows.length>0&&unique.size===rows.length&&rows.every(row=>identities.has(row.symbol))
-    &&inspectMarketSnapshotDate(rows,date).current_date_eligible&&taipeiSnapshotDate(dependencies.clock())===date;
+    &&inspectMarketSnapshotDate(rows,date).current_date_eligible&&(dependencies.sessionDate===date||taipeiSnapshotDate(dependencies.clock())===date);
   // A dependency's TRADE_VERIFIED label is not sufficient by itself. Keep
   // the isolated 98% gate restricted to finite, positive actual-trade fields.
   const strictRows=exact?rows.filter(row=>row.price_status==="TRADE_VERIFIED"

@@ -32,27 +32,28 @@ const asOf = local.hour < 9 ? shiftDate(local.date, -1) : local.date;
 const calendar = await resolveLatestTwseTradingDate({ as_of: asOf });
 if (calendar.guessed_calendar_day_substitution || !calendar.trading_date) throw new Error("OFFICIAL_SESSION_DATE_UNVERIFIED");
 const sessionDate = calendar.trading_date;
-const clock = () => Date.parse(`${sessionDate}T07:30:00.000Z`); // 15:30 Asia/Taipei on the latest completed official session.
+const clock = () => Date.now();
 const env = {
   GITHUB_DATA_REPO: REPO,
   GITHUB_DATA_BRANCH: BRANCH,
   GITHUB_DATA_TOKEN: token,
 };
-const counter = { master: 0, mis: 0, calendar: 0, other: 0, failed: [] };
+const counter = { master: 0, mis: 0, mis_success: 0, calendar: 0, other: 0, failed: [] };
 const fetcher = async (input, init) => {
   const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
-  if (url.hostname === "www.tpex.org.tw" && url.pathname === "/openapi/v1/mopsfin_t187ap03_O") counter.master++;
+  if (url.hostname === "raw.githubusercontent.com" && url.pathname.endsWith(`/data/market-data/tpex-relay/${sessionDate}/isin-otc-v1.json`)) counter.master++;
   else if (url.hostname === "mis.twse.com.tw") counter.mis++;
   else if (url.hostname === "www.twse.com.tw") counter.calendar++;
   else counter.other++;
   const response = await fetch(input, init);
   if (!response.ok) counter.failed.push(`${url.hostname}:${response.status}`);
+  if (url.hostname === "mis.twse.com.tw" && response.ok) counter.mis_success++;
   return response;
 };
 const markerPath = join(process.env.RUNNER_TEMP || "/tmp", "diamond-r12-cycle-1.json");
 let priorCycle = null;
 if (mode === "cycle-2") priorCycle = JSON.parse(await readFile(markerPath, "utf8"));
-const before = await loadTpexMasterSnapshot(env, sessionDate, { now: clock(), minimum: MASTER_MINIMUM });
+const before = await loadTpexMasterSnapshot(env, sessionDate, { now: Date.now(), minimum: MASTER_MINIMUM });
 if (mode === "cycle-2") {
   if (!before || before.rows.length !== MASTER_MINIMUM || before.content_hash !== priorCycle.master_hash) throw new Error("COLD_START_REMOTE_MASTER_READBACK_FAILED");
 }
@@ -60,15 +61,15 @@ const result = await runTpexIsolatedConsumerWithOfficialSources(
   env,
   { repository: REPO, branch: BRANCH },
   "2330",
-  { clock, fetcher, readOhlcEnv: {} },
+  { clock, fetcher, sessionDate, readOhlcEnv: {} },
 );
 if (result.status !== "ISOLATED_CYCLE" || result.date !== sessionDate || result.canonical_write_allowed !== false) {
   throw new Error("CONSUMER_CYCLE_SCOPE_OR_WRITER_GUARD_FAILED");
 }
-const after = await loadTpexMasterSnapshot(env, sessionDate, { now: clock(), minimum: MASTER_MINIMUM });
+const after = await loadTpexMasterSnapshot(env, sessionDate, { now: Date.now(), minimum: MASTER_MINIMUM });
 if (!after || after.rows.length !== MASTER_MINIMUM || after.content_hash !== result.master_content_hash) throw new Error("REMOTE_MASTER_PERSISTENCE_READBACK_FAILED");
 if (mode === "cycle-2" && counter.master !== 0) throw new Error("COLD_START_REFETCHED_MASTER_SOURCE");
-if (!counter.mis) throw new Error("OFFICIAL_MIS_ENDPOINT_NOT_CALLED");
+if (!counter.mis || !counter.mis_success) throw new Error("OFFICIAL_MIS_ENDPOINT_NOT_SUCCESSFUL");
 
 const record = {
   mode,
@@ -83,7 +84,8 @@ const record = {
   price_eligible: result.price_eligible === true && result.verified_price >= PRICE_THRESHOLD,
   mis_status: result.mis_status,
   mis_http_calls: counter.mis,
-  master_http_calls: counter.master,
+  mis_successful_http_calls: counter.mis_success,
+  official_isin_relay_http_calls: counter.master,
   calendar_http_calls: counter.calendar,
   unrelated_official_http_calls: counter.other,
   non_success_http_count: counter.failed.length,
