@@ -7,6 +7,7 @@ on:
       - isolated/diamond/src/v6/**
       - isolated/diamond/tests/diamond-tpex-official-close-acceptance.mjs
       - isolated/diamond/tests/test-tpex-completed-session-contract.mjs
+      - isolated/diamond/tests/tpex-isolated-consumer-integration.test.ts
       - .github/workflows/diamond-tpex-official-close-isolated.yml
   workflow_dispatch:
 permissions:
