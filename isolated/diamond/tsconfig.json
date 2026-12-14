@@ -1,0 +1,9 @@
+{
+  "extends": "../../tsconfig.json",
+  "include": [
+    "../../worker-configuration.d.ts",
+    "src/v6/tpex-isolated-price-coverage.ts",
+    "src/v6/tpex-isolated-consumer-cycle.ts",
+    "src/v6/tpex-isolated-consumer-entrypoint.ts"
+  ]
+}

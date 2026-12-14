@@ -1,7 +1,7 @@
 import { normalizeSnapshotDate } from "./market-snapshot-date.ts";
 import { loadMisBatchesWithRecovery, MIS_FIRST_TIMEOUT_MS, MIS_RETRY_TIMEOUT_MS, MIS_SPLIT_TIMEOUT_MS } from "./mis-batch-recovery.ts";
 import { resolveMisPriceIdentity, isOrdinaryStock } from "./mis-price-identity.ts";
-import type { MarketSnapshot, StableSnapshotRow } from "./stable-market-tools.ts";
+import type { MarketSnapshot, StableSnapshotRow } from "../../../../src/v6/stable-market-tools.ts";
 import {isMisEmptyPlaceholder} from "./mis-row-identity-recovery.ts";
 
 import {loadIsinRelay,loadOfficialIsin,ISIN_MINIMUM,ISIN_COMPLETENESS,validateCompactRows,boundedBody,ordinary,type IsinMarket,type IsinCompany,type IsinRoster} from "./official-isin-roster.ts";

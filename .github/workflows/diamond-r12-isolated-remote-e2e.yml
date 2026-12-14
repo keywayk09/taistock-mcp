@@ -48,7 +48,7 @@ jobs:
       - name: Full project typecheck
         run: npm run type-check
       - name: Typecheck isolated Consumer dependency closure
-        run: npx tsc --ignoreConfig --noEmit --strict --skipLibCheck --target es2022 --module es2022 --moduleResolution bundler --allowImportingTsExtensions worker-configuration.d.ts isolated/diamond/src/v6/tpex-isolated-price-coverage.ts isolated/diamond/src/v6/tpex-isolated-consumer-cycle.ts isolated/diamond/src/v6/tpex-isolated-consumer-entrypoint.ts
+        run: npx tsc --noEmit --project isolated/diamond/tsconfig.json
       - name: Candidate price coverage tests
         run: node --experimental-strip-types --test isolated/diamond/tests/test-tpex-isolated-price-coverage.mjs
       - name: Existing MIS roster regression

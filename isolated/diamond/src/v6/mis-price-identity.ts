@@ -1,4 +1,4 @@
-import type { StableSnapshotRow } from "./stable-market-tools.ts";
+import type { StableSnapshotRow } from "../../../../src/v6/stable-market-tools.ts";
 
 // MIS z is the reported transaction price; y is yesterday's close.
 // Positive cumulative volume does not imply a transaction price is present.
