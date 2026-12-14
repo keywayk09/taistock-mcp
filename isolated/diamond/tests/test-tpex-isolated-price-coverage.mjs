@@ -1,5 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';
-import {classifyIsolatedTpexPrices as classify} from './tpex-isolated-price-coverage.ts';
+import {classifyIsolatedTpexPrices as classify} from '../src/v6/tpex-isolated-price-coverage.ts';
 const roster=Array.from({length:900},(_,i)=>String(1000+i)),date='2026-12-14';
 const quote=(symbol,extra={})=>({symbol,source_market:'otc',last_updated:date,price_status:'TRADE_VERIFIED',close:10,change_percent:0,trade_volume:1000,trade_value:10000,...extra});
 const run=(rows,session=true)=>classify(rows,roster,date,session);
