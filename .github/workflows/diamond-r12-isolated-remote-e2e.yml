@@ -20,6 +20,11 @@ on:
         type: boolean
         required: true
         default: false
+      confirm_artifact_storage:
+        description: "Confirm the account has free Actions artifact storage headroom for one-day failure evidence"
+        type: boolean
+        required: true
+        default: false
 
 permissions:
   contents: read
@@ -62,7 +67,7 @@ jobs:
 
   live-acceptance:
     needs: validate
-    if: github.event_name == 'workflow_dispatch' && inputs.confirm_current_mis_quota == true && inputs.authorize_live_mis == true && needs.validate.result == 'success' && github.repository == 'keywayk09/taistock-mcp' && github.ref_name == 'codex/diamond-r12-isolated-remote-e2e-20261215'
+    if: github.event_name == 'workflow_dispatch' && inputs.confirm_current_mis_quota == true && inputs.authorize_live_mis == true && inputs.confirm_artifact_storage == true && needs.validate.result == 'success' && github.repository == 'keywayk09/taistock-mcp' && github.ref_name == 'codex/diamond-r12-isolated-remote-e2e-20261215'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
