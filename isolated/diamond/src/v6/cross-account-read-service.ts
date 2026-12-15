@@ -21,6 +21,19 @@ const TRADE_TAPE_LIMIT = 300;
 type AnyRecord = Record<string, any>;
 type ReadOhlcArgs = { symbol?: string; timeframe?: string; from?: string; to?: string; limit?: number };
 
+function githubReadFailureClass(error: unknown) {
+  const value = rec(error);
+  const status = Number(value.status ?? 0);
+  if (status === 401) return "GITHUB_READ_UNAUTHORIZED";
+  if (status === 403) return "GITHUB_READ_FORBIDDEN";
+  if (status === 404) return "GITHUB_READ_CONTENTS_404_OR_SCOPE_MASKED";
+  if (status === 429) return "GITHUB_READ_RATE_LIMITED";
+  if (status >= 500) return "GITHUB_READ_UPSTREAM_FAILURE";
+  const code = String(value.code ?? "").trim();
+  if (code.startsWith("GITHUB_")) return code;
+  return "GITHUB_READ_TRANSPORT_FAILURE";
+}
+
 function rec(value: unknown): AnyRecord {
   return value !== null && typeof value === "object" ? value as AnyRecord : {};
 }
@@ -111,6 +124,7 @@ async function readCanonicalPaths(env: Env, paths: string[]) {
         sha: null,
         value: null,
         error: error instanceof Error ? error.message : String(error),
+        failure_class: githubReadFailureClass(error),
       };
     }
   }));
@@ -150,6 +164,14 @@ async function readStockCanonicalOhlc(env: Env, args: ReadOhlcArgs) {
     .slice(-limit);
 
   if (!rows.length) {
+    const failures = reads.filter((item) => item.error).map((item) => ({
+      path: item.path,
+      failure_class: item.failure_class ?? "GITHUB_READ_TRANSPORT_FAILURE",
+      error: item.error,
+    }));
+    const missing = reads.filter((item) => item.exists === false && !item.error).map((item) => item.path);
+    const error = failures[0]?.failure_class
+      ?? (missing.length === paths.length ? "GITHUB_READ_CONTENTS_404_OR_SCOPE_MASKED" : "GITHUB_CANONICAL_EMPTY_AFTER_DATE_FILTER");
     return {
       ok: false,
       blocked: true,
@@ -158,11 +180,14 @@ async function readStockCanonicalOhlc(env: Env, args: ReadOhlcArgs) {
       market: "stock",
       symbol,
       timeframe,
-      error: reads.some((item) => item.error) ? "GITHUB_CANONICAL_READ_FAILED" : "DATA_NOT_FOUND",
+      error,
       provenance: {
         source: "OHLC_MCP_GITHUB_CANONICAL_READ",
+        repository: String((env as any)?.GITHUB_DATA_REPO ?? "keywayk09/tv-papertrader"),
+        branch: String((env as any)?.GITHUB_DATA_BRANCH ?? "main"),
         attempted_paths: paths,
-        errors: reads.filter((item) => item.error).map((item) => ({ path: item.path, error: item.error })),
+        errors: failures,
+        missing_paths: missing,
       },
     };
   }
@@ -191,6 +216,11 @@ async function readStockCanonicalOhlc(env: Env, args: ReadOhlcArgs) {
       repository: String((env as any)?.GITHUB_DATA_REPO ?? "keywayk09/tv-papertrader"),
       branch: String((env as any)?.GITHUB_DATA_BRANCH ?? "main"),
       files: good.map((item) => ({ path: item.path, sha: item.sha })),
+      read_failures: reads.filter((item) => item.error).map((item) => ({
+        path: item.path,
+        failure_class: item.failure_class ?? "GITHUB_READ_TRANSPORT_FAILURE",
+        error: item.error,
+      })),
       transport: "GITHUB_CONTENTS_READ_ONLY",
     },
     row_count: rows.length,

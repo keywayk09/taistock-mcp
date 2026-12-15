@@ -1,4 +1,5 @@
 import { createCrossAccountReadService } from "./cross-account-read-service.ts";
+import { resolveOhlcReadEnvironment } from "./ohlc-read-environment.ts";
 
 export const FAMILY_OHLC_READ_BRIDGE_VERSION = "family-ohlc-read-bridge/v1.2.1";
 
@@ -26,11 +27,14 @@ function rec(value: unknown): AnyRecord {
 function service(env: Env): FamilyOhlcReadService | null {
   const candidate = (env as any)?.OHLC_READ_SERVICE;
   if (candidate && typeof candidate.readOhlc === "function") return candidate as FamilyOhlcReadService;
-  const hasDirectReadConfig = Boolean(
-    String((env as any)?.GITHUB_DATA_REPO ?? "").trim()
-    || String((env as any)?.FUGLE_API_KEY ?? "").trim(),
-  );
-  return hasDirectReadConfig ? createCrossAccountReadService(env) as FamilyOhlcReadService : null;
+  const readConfig = resolveOhlcReadEnvironment(env);
+  if (readConfig.ok) return createCrossAccountReadService(readConfig.env as unknown as Env) as FamilyOhlcReadService;
+  const fugleKey = String((env as any)?.FUGLE_API_KEY ?? "").trim();
+  // Live quote context remains an independent read. Never pass the Diamond
+  // GitHub environment into the cross-account OHLC adapter as a fallback.
+  return fugleKey
+    ? createCrossAccountReadService({ FUGLE_API_KEY: fugleKey } as unknown as Env) as FamilyOhlcReadService
+    : null;
 }
 
 function subtractDays(date: string, days: number) {
@@ -241,6 +245,8 @@ export async function readFamilyCanonicalOhlc(
   env: Env,
   input: { symbol: string; as_of_date: string; question?: string; intent?: FamilyReadIntent },
 ) {
+  const readConfig = resolveOhlcReadEnvironment(env);
+  if (!readConfig.ok) return canonicalUnavailable(readConfig.error);
   const rpc = service(env);
   if (!rpc) return canonicalUnavailable("OHLC_READ_SERVICE_NOT_BOUND");
   const symbol = String(input.symbol ?? "").trim();
@@ -302,7 +308,10 @@ export async function readFamilyStockMarketContext(
   const symbol = String(input.symbol ?? "").trim();
   if (!/^\d{4,6}$/.test(symbol)) return stockLiveUnavailable(symbol, "INVALID_STOCK_LIVE_REQUEST");
   const rpc = service(env);
-  if (!rpc || typeof rpc.readStockMarketContext !== "function") return stockLiveUnavailable(symbol, "OHLC_READ_SERVICE_STOCK_LIVE_NOT_BOUND");
+  if (!rpc || typeof rpc.readStockMarketContext !== "function") {
+    const readConfig = resolveOhlcReadEnvironment(env);
+    return stockLiveUnavailable(symbol, readConfig.ok ? "OHLC_READ_SERVICE_STOCK_LIVE_NOT_BOUND" : readConfig.error);
+  }
   const waitMs = Math.max(0, Math.min(2_500, Math.trunc(Number(input.wait_ms ?? 1_800) || 0)));
   const result = await safeRpc("STOCK_MARKET_CONTEXT", () => rpc.readStockMarketContext({
     symbol, books: input.books !== false, wait_ms: waitMs, history_days: 120, history_limit: 160,
@@ -359,9 +368,11 @@ export async function readFamilyMarketRegimeContext(
 ) {
   const rpc = service(env);
   if (!rpc) {
+    const readConfig = resolveOhlcReadEnvironment(env);
+    const error = readConfig.ok ? "OHLC_READ_SERVICE_NOT_BOUND" : readConfig.error;
     return {
-      txf_context: governedContext(null, "OHLC_MCP_TXF_READ", "OHLC_READ_SERVICE_NOT_BOUND"),
-      global_futures_context: governedContext(null, "OHLC_MCP_GLOBAL_FUTURES_READ", "OHLC_READ_SERVICE_NOT_BOUND"),
+      txf_context: governedContext(null, "OHLC_MCP_TXF_READ", error),
+      global_futures_context: governedContext(null, "OHLC_MCP_GLOBAL_FUTURES_READ", error),
     };
   }
   const question = String(input.question ?? "");

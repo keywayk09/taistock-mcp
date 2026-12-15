@@ -6,6 +6,7 @@ import { loadIsinRelayForOfficialTradingDate } from "./official-isin-roster.ts";
 import { TPEX_MASTER_SNAPSHOT_SCHEMA, type TpexMasterSnapshotRow } from "./tpex-company-master-store.ts";
 import { resolveLatestTwseTradingDate } from "./twse-trading-calendar-on-demand.ts";
 import { runTpexIsolatedConsumerCycle } from "./tpex-isolated-consumer-cycle.ts";
+import { resolveOhlcReadEnvironment, selectOhlcReadSettings } from "./ohlc-read-environment.ts";
 
 const TPEX_MIS_BATCH_SIZE = 100;
 const TPEX_MIS_CONCURRENCY = 2;
@@ -92,6 +93,12 @@ export async function runTpexIsolatedConsumerWithOfficialSources(
   const clock = options.clock ?? Date.now;
   const fetcher = options.fetcher ?? fetch;
   const sessionDate = options.sessionDate ?? taipeiSnapshotDate(clock());
+  const configuredOhlc = resolveOhlcReadEnvironment(
+    selectOhlcReadSettings(options.readOhlcEnv ?? env),
+  );
+  const readOhlcEnv = configuredOhlc.ok
+    ? configuredOhlc.env as unknown as Env
+    : { OHLC_READ_CONFIG_ERROR: configuredOhlc.error } as unknown as Env;
   return runTpexIsolatedConsumerCycle(env, target, {
     clock,
     isOfficialTradingSession: async date => {
@@ -112,6 +119,6 @@ export async function runTpexIsolatedConsumerWithOfficialSources(
     },
     fetchMis: rows => fetchExactDateTpexMis(rows, sessionDate, fetcher),
     sessionDate,
-    readOhlcEnv: options.readOhlcEnv ?? env,
+    readOhlcEnv,
   }, symbol);
 }
