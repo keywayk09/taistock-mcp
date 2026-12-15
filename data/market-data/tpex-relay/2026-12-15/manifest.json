@@ -5,7 +5,7 @@
     "sbl_balance": "RuntimeError: TPEX_SBL_WATCHDOG_exact_date_empty",
     "sbl_volume": "RuntimeError: TPEX_SBL_WATCHDOG_exact_date_empty"
   },
-  "captured_at_utc": "2026-12-15T11:36:27.951703Z",
+  "captured_at_utc": "2026-12-15T11:40:48.494822Z",
   "datasets": {
     "institutional": {
       "endpoint": "https://www.tpex.org.tw/www/zh-tw/insti/dailyTrade?type=Daily&sect=EW&date=115%2F12%2F15&id=&response=json",
