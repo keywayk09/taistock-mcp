@@ -1,9 +1,9 @@
 {
   "canonical_storage": "keywayk09/tv-papertrader main/data",
   "capture_errors": {
-    "margin": "RuntimeError: TPEX_MARGIN_WATCHDOG_exact_date_empty",
-    "sbl_balance": "RuntimeError: TPEX_SBL_WATCHDOG_exact_date_empty",
-    "sbl_volume": "RuntimeError: TPEX_SBL_WATCHDOG_exact_date_empty"
+    "margin": "RuntimeError: TPEX_MARGIN_OPENAPI_source_date_mismatch:2026-12-14",
+    "sbl_balance": "HTTPError: HTTP Error 525: <none>",
+    "sbl_volume": "HTTPError: HTTP Error 525: <none>"
   },
   "captured_at_utc": "2026-12-15T10:57:10.890966Z",
   "datasets": {
@@ -24,5 +24,5 @@
   "source_owner": "TPEx",
   "status": "PARTIAL",
   "trade_date": "2026-12-15",
-  "transport": "GitHub hosted runner exact-date watchdog"
+  "transport": "GitHub hosted runner exact-date official TPEx JSON API with legacy official fallback"
 }
