@@ -1,0 +1,28 @@
+{
+  "canonical_storage": "keywayk09/tv-papertrader main/data",
+  "capture_errors": {
+    "margin": "TimeoutError: The read operation timed out",
+    "sbl_balance": "HTTPError: HTTP Error 525: <none>",
+    "sbl_volume": "HTTPError: HTTP Error 525: <none>"
+  },
+  "captured_at_utc": "2026-12-15T09:59:35.844157Z",
+  "datasets": {
+    "institutional": {
+      "endpoint": "https://www.tpex.org.tw/www/zh-tw/insti/dailyTrade?type=Daily&sect=EW&date=115%2F12%2F15&id=&response=json",
+      "file": "institutional.json",
+      "row_count": 877,
+      "sha256": "f1dbd1e06a3fd25f9cd4c93287c932948564e42b4c1b1b0b52eb0b5640453dd7",
+      "source_date": "2026-12-15"
+    }
+  },
+  "missing_datasets": [
+    "margin",
+    "sbl_balance",
+    "sbl_volume"
+  ],
+  "schema": "TPEX_OFFICIAL_RELAY_V2",
+  "source_owner": "TPEx",
+  "status": "PARTIAL",
+  "trade_date": "2026-12-15",
+  "transport": "GitHub hosted runner exact-date official TPEx JSON API with legacy official fallback"
+}
