@@ -2,6 +2,7 @@ import {resolveLatestTwseTradingDate} from "./twse-trading-calendar-on-demand.ts
 import {probeTpexDaily,qualifyTpexCompletedSession} from "./tpex-official-daily-snapshot.ts";
 import {loadTpexOfficialClose} from "./tpex-official-close.ts";
 import {runTpexIsolatedConsumerCycle} from "./tpex-isolated-consumer-cycle.ts";
+import {resolveOhlcReadEnvironment,selectOhlcReadSettings} from "./ohlc-read-environment.ts";
 
 const EXPECTED=900;
 /** Date upper bound for choosing a completed session, using Taipei's 14:00 close boundary. */
@@ -24,6 +25,13 @@ export function classifyTpexSourceFailure(error:unknown){
   if(/EMPTY|BODY/i.test(message))return "SOURCE_EMPTY_RESPONSE";
   return "SOURCE_REQUEST_ERROR";
 }
+export function resolveTpexOfficialCloseReadOhlcEnv(env:Env,override?:Env):Env {
+  const configured=resolveOhlcReadEnvironment(selectOhlcReadSettings(override??env));
+  return configured.ok
+    ? configured.env as unknown as Env
+    : {OHLC_READ_CONFIG_ERROR:configured.error} as unknown as Env;
+}
+
 export async function runTpexOfficialCloseConsumer(
   env:Env,
   target:{repository:string;branch:string},
@@ -109,6 +117,6 @@ export async function runTpexOfficialCloseConsumer(
           canonical_write_allowed:false as const,intraday_eligible:false as const,decision_eligible:false as const}};
     },
     fetchMis:async()=>{throw Error("TPEX_OFFICIAL_CLOSE_MIS_MUST_NOT_BE_CALLED");},
-    readOhlcEnv:options.readOhlcEnv??env,
+    readOhlcEnv:resolveTpexOfficialCloseReadOhlcEnv(env,options.readOhlcEnv),
   },symbol);
 }

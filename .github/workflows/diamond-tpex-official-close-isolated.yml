@@ -3,11 +3,13 @@ on:
   push:
     branches:
       - codex/diamond-r12-isolated-remote-e2e-20261215
+      - codex/diamond-r12-ohlc-read-isolation-20261215
     paths:
       - isolated/diamond/src/v6/**
       - isolated/diamond/tests/diamond-tpex-official-close-acceptance.mjs
       - isolated/diamond/tests/test-tpex-completed-session-contract.mjs
       - isolated/diamond/tests/tpex-isolated-consumer-integration.test.ts
+      - isolated/diamond/tests/tpex-official-close-read-environment.test.mjs
       - isolated/diamond/tests/tpex-completed-session-diagnostics.test.mjs
       - .github/workflows/diamond-tpex-official-close-isolated.yml
   workflow_dispatch:
@@ -32,6 +34,70 @@ jobs:
       - run: npm run type-check
       - run: npx tsc --noEmit --project isolated/diamond/tsconfig.json
       - run: node --experimental-strip-types --test isolated/diamond/tests/tpex-completed-session-diagnostics.test.mjs
+  validate-ohlc-read-isolation:
+    if: github.repository == 'keywayk09/taistock-mcp' && github.ref_name == 'codex/diamond-r12-ohlc-read-isolation-20261215' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install dependencies with pinned repository TypeScript
+        run: npm install --ignore-scripts --no-package-lock --no-audit --no-fund
+      - name: Verify the pinned TypeScript toolchain
+        run: test "$(npx tsc --version)" = "Version 6.0.3"
+      - name: Full project typecheck
+        run: npm run type-check
+      - name: Isolated Consumer dependency-closure typecheck
+        run: npx tsc --noEmit --project isolated/diamond/tsconfig.json
+      - name: Official close OHLC environment contract
+        run: node --experimental-strip-types --test isolated/diamond/tests/tpex-official-close-read-environment.test.mjs
+
+  live-ohlc-read-acceptance:
+    needs: validate-ohlc-read-isolation
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'keywayk09/taistock-mcp' && github.ref_name == 'codex/diamond-r12-ohlc-read-isolation-20261215' && needs.validate-ohlc-read-isolation.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install --ignore-scripts --no-package-lock --no-audit --no-fund
+      - name: Require the dedicated source-read token before network requests
+        env:
+          OHLC_READ_GITHUB_TOKEN: ${{ secrets.OHLC_READ_GITHUB_TOKEN }}
+        run: test -n "${OHLC_READ_GITHUB_TOKEN:-}"
+      - name: Run official completed-session Consumer against isolated CAS branch
+        env:
+          GITHUB_DATA_REPO: keywayk09/taistock-mcp
+          GITHUB_DATA_BRANCH: codex/diamond-r12-isolated-remote-e2e-20261215
+          GITHUB_DATA_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
+          OHLC_READ_GITHUB_REPO: keywayk09/tv-papertrader
+          OHLC_READ_GITHUB_BRANCH: main
+          OHLC_READ_GITHUB_TOKEN: ${{ secrets.OHLC_READ_GITHUB_TOKEN }}
+        run: node --experimental-strip-types isolated/diamond/tests/diamond-tpex-official-close-acceptance.mjs
+      - name: Preserve source and per-symbol diagnostics even when price gate fails
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tpex-close-read-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/tpex-completed-session-diagnostics.json
+          if-no-files-found: warn
+          retention-days: 14
+
   live-completed-session:
     needs: validate
     if: (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[tpex-live-acceptance]'))) && needs.validate.result == 'success' && github.repository == 'keywayk09/taistock-mcp' && github.ref_name == 'codex/diamond-r12-isolated-remote-e2e-20261215'
@@ -54,6 +120,9 @@ jobs:
           GITHUB_DATA_BRANCH: ${{ github.ref_name }}
           GITHUB_DATA_TOKEN: ${{ github.token }}
           GITHUB_TOKEN: ${{ github.token }}
+          OHLC_READ_GITHUB_REPO: keywayk09/tv-papertrader
+          OHLC_READ_GITHUB_BRANCH: main
+          OHLC_READ_GITHUB_TOKEN: ${{ secrets.OHLC_READ_GITHUB_TOKEN }}
         run: node --experimental-strip-types isolated/diamond/tests/diamond-tpex-official-close-acceptance.mjs
       - name: Preserve source and per-symbol diagnostics even when price gate fails
         if: always()
