@@ -132,14 +132,14 @@ function verifiedGlobalFutureReady(raw: unknown) {
     && rows.length > 0;
 }
 
-function canonicalUnavailable(error: string) {
+function canonicalUnavailable(error: string, provenance: unknown = null) {
   return {
     status: "UNAVAILABLE",
     source: "OHLC_MCP",
     formal_research_eligible: false,
     verification_level: "NOT_VERIFIED",
     dataset_version: null,
-    provenance: null,
+    provenance,
     data_as_of: null,
     daily: null,
     intraday_5m: null,
@@ -268,7 +268,10 @@ export async function readFamilyCanonicalOhlc(
   const dailyArchiveOnly = archiveOnly(dailyCall.data);
   if (dailyArchiveOnly) daily.formal_research_eligible = false;
   if (!dailyArchiveOnly && !formalStockOhlcReady(dailyCall.data)) {
-    return canonicalUnavailable(String(rec(dailyCall.data).error ?? rec(dailyCall.data).data_status ?? rec(dailyCall.data).status ?? "OHLC_MCP_FORMAL_GATE_NOT_READY"));
+    return canonicalUnavailable(
+      String(rec(dailyCall.data).error ?? rec(dailyCall.data).data_status ?? rec(dailyCall.data).status ?? "OHLC_MCP_FORMAL_GATE_NOT_READY"),
+      rec(dailyCall.data).provenance ?? null,
+    );
   }
 
   let intraday5m: ReturnType<typeof compactOhlcResult> | null = null;

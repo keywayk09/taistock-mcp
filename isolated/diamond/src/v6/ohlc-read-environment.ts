@@ -1,4 +1,5 @@
 type AnyEnv = Record<string, unknown>;
+const RESOLVED_OHLC_READ_ENV = Symbol("resolved-ohcl-read-env");
 
 export const OHLC_READ_REPOSITORY_IDENTITY = "keywayk09/tv-papertrader";
 export const OHLC_READ_BRANCH_IDENTITY = "main";
@@ -32,6 +33,9 @@ export function selectOhlcReadSettings(source: unknown): AnyEnv {
  * Diamond's canonical-data repo/branch/token are intentionally never copied.
  */
 export function resolveOhlcReadEnvironment(source: unknown): OhlcReadEnvironmentResolution {
+  if (source !== null && typeof source === "object" && (source as AnyEnv as any)[RESOLVED_OHLC_READ_ENV] === true) {
+    return { ok: true, env: source as AnyEnv };
+  }
   const env = selectOhlcReadSettings(source);
   const priorError = text(env, "OHLC_READ_CONFIG_ERROR");
   if (priorError) return { ok: false, error: priorError };
@@ -72,6 +76,7 @@ export function resolveOhlcReadEnvironment(source: unknown): OhlcReadEnvironment
   }
   // Keep the in-memory data adapter available only to local contract tests.
   if (env.__GITHUB_DATA_MEMORY instanceof Map) readEnv.__GITHUB_DATA_MEMORY = env.__GITHUB_DATA_MEMORY;
+  Object.defineProperty(readEnv, RESOLVED_OHLC_READ_ENV, { value: true });
 
   return { ok: true, env: readEnv };
 }

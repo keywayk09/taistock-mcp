@@ -73,6 +73,19 @@ test("resolved environment pins the canonical OHLC source and carries no Diamond
   assert.equal("GITHUB_TOKEN" in result.env, false);
 });
 
+test("resolved read environment survives the Consumer to bridge handoff", async () => {
+  const memory = new Map();
+  const resolved = resolveOhlcReadEnvironment({ ...valid, __GITHUB_DATA_MEMORY: memory });
+  assert.equal(resolved.ok, true);
+  const result = await readFamilyCanonicalOhlc(resolved.env, {
+    symbol: "2330",
+    as_of_date: "2026-12-14",
+  });
+  assert.equal(result.error, "GITHUB_READ_CONTENTS_404_OR_SCOPE_MASKED");
+  assert.equal(result.provenance.repository, "keywayk09/tv-papertrader");
+  assert.equal(result.provenance.branch, "main");
+});
+
 test("cross-account GitHub failures retain exact auth and availability classes", async () => {
   const previousFetch = globalThis.fetch;
   try {
