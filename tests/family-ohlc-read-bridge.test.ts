@@ -113,6 +113,15 @@ assert.equal(dailyCall?.args.mode, "research");
 assert.equal(dailyCall?.args.to, "2026-08-24");
 assert.equal(dailyCall?.args.limit, 420);
 
+calls.length = 0;
+const minute = await readFamilyCanonicalOhlc(env, {
+  symbol: "3105", as_of_date: "2026-08-24", question: "3105 1分鐘線", intent: "QUICK_STOCK_QUESTION",
+});
+assert.deepEqual(calls.filter(x=>x.method==="readOhlc").map(x=>x.args.timeframe),["1d","5m","1m"]);
+assert.equal(minute.intraday_1m?.formal_research_eligible,false);
+assert.equal(minute.intraday_1m?.timeframe,"1m");
+assert.equal(minute.indicators?.intraday_1m,null);
+
 const pendingDailyEnv = {
   OHLC_READ_SERVICE: {
     ...service,

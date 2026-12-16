@@ -85,7 +85,8 @@ export async function loadQualifiedTpexCompletedSession(date:string,rosterLoader
   const roster=await rosterLoader("otc",date);
   if(roster.market!=="otc"||roster.publication_date!==date||!["OFFICIAL_HTML","VERIFIED_RELAY"].includes(roster.source??"")||roster.rows.length<ISIN_MINIMUM.otc)throw Error("TPEX_COMPLETED_SESSION_ROSTER");
   if(!isTpexCloseWindow(date,clock()))throw Error("TPEX_COMPLETED_SESSION_DATE_ROLLOVER");
-  const [json,csv]=await Promise.all([jsonLoader(date),csvLoader(date,roster.rows.map(r=>r.symbol))]);
+  const json=await jsonLoader(date);
+  const csv=await csvLoader(date,roster.rows.map(r=>r.symbol));
   if(json.status!=="OBSERVED"||json.date!==date)throw Error("TPEX_COMPLETED_SESSION_JSON_UNAVAILABLE");
   const result=qualifyTpexCompletedSession(csv,json.rows,roster.rows,date,clock(),ISIN_MINIMUM.otc);
   if(!result.after_close_research_eligible)throw Error("TPEX_COMPLETED_SESSION_COVERAGE");

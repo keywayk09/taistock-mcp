@@ -26,8 +26,11 @@ function rec(value: unknown): AnyRecord {
 function service(env: Env): FamilyOhlcReadService | null {
   const candidate = (env as any)?.OHLC_READ_SERVICE;
   if (candidate && typeof candidate.readOhlc === "function") return candidate as FamilyOhlcReadService;
+  if ((env as any)?.OHLC_DATABASE_READ) return null;
   const hasDirectReadConfig = Boolean(
     String((env as any)?.GITHUB_DATA_REPO ?? "").trim()
+    || String((env as any)?.GITHUB_DATA_TOKEN ?? "").trim()
+    || String((env as any)?.GITHUB_TOKEN ?? "").trim()
     || String((env as any)?.FUGLE_API_KEY ?? "").trim(),
   );
   return hasDirectReadConfig ? createCrossAccountReadService(env) as FamilyOhlcReadService : null;
@@ -102,6 +105,23 @@ function compactOhlcResult(raw: unknown) {
   };
 }
 
+function indicatorSnapshot(raw: unknown) {
+  const value = rec(raw);
+  const rows = Array.isArray(value.rows) ? value.rows : Array.isArray(value.bars) ? value.bars : [];
+  const row = rec(rows.at(-1));
+  const keys = ["ema_5", "ema_10", "ema_20", "ema_60", "ema_120", "ema_240", "rsi_14",
+    "macd", "macd_signal", "macd_hist", "k_9", "d_3", "bb_mid_20", "bb_upper_20_2",
+    "bb_lower_20_2", "bb_width_20_2", "bb_pct_b_20_2"];
+  const values = Object.fromEntries(keys.filter((key) => row[key] !== null && row[key] !== undefined && row[key] !== ""
+    && Number.isFinite(Number(row[key]))).map((key) => [key, Number(row[key])]));
+  return Object.keys(values).length ? {
+    bar_time: row.bar_time_tw ?? row.date ?? row.datetime ?? row.time ?? null,
+    updated_at: row.ind_updated_at ?? row.updated_at ?? null,
+    schema_version: row.indicator_schema_version ?? null,
+    values,
+  } : null;
+}
+
 function formalStockOhlcReady(raw: unknown) {
   const value = rec(raw);
   const rows = Array.isArray(value.rows) ? value.rows : Array.isArray(value.bars) ? value.bars : [];
@@ -139,6 +159,8 @@ function canonicalUnavailable(error: string) {
     data_as_of: null,
     daily: null,
     intraday_5m: null,
+    intraday_1m: null,
+    indicators: null,
     error,
     bridge_version: FAMILY_OHLC_READ_BRIDGE_VERSION,
   };
@@ -228,8 +250,13 @@ function compactStockMarketContext(raw: unknown, symbol: string) {
 }
 
 export function shouldUseFamilyIntradayContext(question: string, intent: FamilyReadIntent) {
-  if (intent === "FULL_STOCK_ANALYSIS" || intent === "STOCK_COMPARE" || intent === "SWING_DISCOVERY") return true;
+  if (intent === "FULL_STOCK_ANALYSIS" || intent === "STOCK_COMPARE" || intent === "SWING_DISCOVERY" || shouldUseFamily1mContext(question, intent)) return true;
   return /短線|當沖|盤中|技術|支撐|壓力|進場|位置|突破|回檔|趨勢|均線|量價|現在能不能|今天/i.test(String(question ?? ""));
+}
+
+export function shouldUseFamily1mContext(question: string, intent: FamilyReadIntent) {
+  if (intent === "QUICK_STOCK_QUESTION" && /當沖|1分|1分鐘|1m/i.test(String(question ?? ""))) return true;
+  return /1分線|1分鐘線|1m\s*(線|K|k)|一分K/i.test(String(question ?? ""));
 }
 
 export function shouldUseFamilyRegimeContext(question: string, intent: FamilyReadIntent) {
@@ -242,7 +269,7 @@ export async function readFamilyCanonicalOhlc(
   input: { symbol: string; as_of_date: string; question?: string; intent?: FamilyReadIntent },
 ) {
   const rpc = service(env);
-  if (!rpc) return canonicalUnavailable("OHLC_READ_SERVICE_NOT_BOUND");
+  if (!rpc) return canonicalUnavailable((env as any)?.OHLC_DATABASE_READ ? "OHLC_DO_ADAPTER_NOT_AVAILABLE" : "OHLC_READ_SERVICE_NOT_BOUND");
   const symbol = String(input.symbol ?? "").trim();
   const asOf = String(input.as_of_date ?? "").trim();
   if (!/^\d{4,6}$/.test(symbol) || !/^\d{4}-\d{2}-\d{2}$/.test(asOf)) return canonicalUnavailable("INVALID_FAMILY_OHLC_REQUEST");
@@ -266,6 +293,7 @@ export async function readFamilyCanonicalOhlc(
   }
 
   let intraday5m: ReturnType<typeof compactOhlcResult> | null = null;
+  let intraday1m: ReturnType<typeof compactOhlcResult> | null = null;
   if (shouldUseFamilyIntradayContext(input.question ?? "", input.intent ?? "")) {
     const intradayCall = await safeRpc("OHLC_MCP_READ_5M", () => rpc.readOhlc({
       symbol, timeframe: "5m", mode: "research", from: subtractDays(asOf, 10), to: asOf, limit: 2000,
@@ -276,6 +304,15 @@ export async function readFamilyCanonicalOhlc(
       } else if (!archiveOnly(intradayCall.data) && formalStockOhlcReady(intradayCall.data)) {
         intraday5m = compactOhlcResult(intradayCall.data);
       }
+    }
+  }
+
+  if (shouldUseFamily1mContext(input.question ?? "", input.intent ?? "")) {
+    const intradayCall = await safeRpc("OHLC_MCP_READ_1M", () => rpc.readOhlc({
+      symbol, timeframe: "1m", mode: "research", from: subtractDays(asOf, 2), to: asOf, limit: 1200,
+    }));
+    if (intradayCall.ok && (dailyArchiveOnly ? archiveOnly(intradayCall.data) : !archiveOnly(intradayCall.data) && formalStockOhlcReady(intradayCall.data))) {
+      intraday1m = { ...compactOhlcResult(intradayCall.data), formal_research_eligible: false };
     }
   }
 
@@ -290,6 +327,12 @@ export async function readFamilyCanonicalOhlc(
     data_as_of: daily.resolved_date ?? asOf,
     daily,
     intraday_5m: intraday5m,
+    intraday_1m: intraday1m,
+    indicators: {
+      daily: indicatorSnapshot(dailyCall.data),
+      intraday_5m: intraday5m ? indicatorSnapshot(intraday5m) : null,
+      intraday_1m: intraday1m ? indicatorSnapshot(intraday1m) : null,
+    },
     error: dailyArchiveOnly ? "OHLC_VERIFICATION_RECEIPT_REQUIRED" : null,
     bridge_version: FAMILY_OHLC_READ_BRIDGE_VERSION,
   };

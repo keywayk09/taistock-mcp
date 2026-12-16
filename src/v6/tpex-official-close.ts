@@ -67,7 +67,7 @@ export function decodeTpexOfficialClose(bytes:Uint8Array){
 }
 export async function loadTpexOfficialClose(date:string,requested:readonly string[],fetcher:typeof fetch=fetch,now=Date.now()){
   if(!isTpexCloseWindow(date,now))throw Error("TPEX_CLOSE_WINDOW");
-  const r=await fetcher(TPEX_OFFICIAL_CLOSE_URL,{redirect:"manual",signal:AbortSignal.timeout(10_000),headers:{Accept:"text/csv,*/*","User-Agent":"taistock-mcp-stable-market/1.0"}});
+  const r=await fetcher(TPEX_OFFICIAL_CLOSE_URL,{redirect:"manual",signal:AbortSignal.timeout(25_000),headers:{Accept:"text/csv,*/*","User-Agent":"taistock-mcp-stable-market/1.0"}});
   if(!r.ok)throw Error("TPEX_CLOSE_HTTP_"+r.status);
   if(!r.body)throw Error("TPEX_CLOSE_BODY");
   const reader=r.body.getReader(),chunks:Uint8Array[]=[];let size=0;
