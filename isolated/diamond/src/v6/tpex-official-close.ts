@@ -95,7 +95,10 @@ export function decodeTpexOfficialClose(bytes:Uint8Array){
 }
 export async function loadTpexOfficialClose(date:string,requested:readonly string[],fetcher:typeof fetch=fetch,now=Date.now(),proof?:VerifiedTpexSessionDate):Promise<TpexOfficialCloseEvidence>{
   if(proof?!isVerifiedTpexCompletedSessionWindow(date,now,proof):!isTpexCloseWindow(date,now))throw Error("TPEX_CLOSE_WINDOW");
-  const source_url=tpexOfficialCloseUrl(date);
+  // The government open-data CSV URL is the same official close report.
+  // Use it for today's calendar-proven session; every CSV row must still
+  // match the requested date. Historical reads keep the dated URL.
+  const source_url=proof&&date===taipeiSnapshotDate(now)?TPEX_OFFICIAL_CLOSE_URL:tpexOfficialCloseUrl(date);
   // The official legacy CSV endpoint can take longer than the live display budget.
   // Extend only the calendar-proven completed-session read; no extra requests.
   const r=await fetcher(source_url,{redirect:"manual",signal:AbortSignal.timeout(proof?25_000:10_000),headers:{Accept:"text/csv,*/*","User-Agent":"taistock-mcp-stable-market/1.0"}});

@@ -67,3 +67,17 @@ test("source failures retain specific classes",()=>{
   assert.equal(classifyTpexSourceFailure("AbortError: timed out"),"SOURCE_TIMEOUT");
   assert.equal(classifyTpexSourceFailure("TPEX_CLOSE_HEADER"),"SOURCE_SCHEMA_ERROR");
 });
+
+test("same-day completed session uses official open-data URL and rejects stale rows",async()=>{
+  const today=Date.UTC(2026,11,14,10,0,0);
+  const sameDayFetcher=async input=>{
+    const url=new URL(String(input));
+    assert.equal(url.hostname,"www.tpex.org.tw");
+    assert.equal(url.searchParams.get("d"),null);
+    return new Response(csvText,{status:200});
+  };
+  const good=await loadTpexOfficialClose(date,["1234"],sameDayFetcher,today,proof);
+  assert.equal(good.date,date);
+  assert.equal(good.verified_close,1);
+  await assert.rejects(loadTpexOfficialClose(date,["1234"],async()=>new Response(csvText.replace("115/12/14","115/12/11")),today,proof),/TPEX_CLOSE_DATE/);
+});
