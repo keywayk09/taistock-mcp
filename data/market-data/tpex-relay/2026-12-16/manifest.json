@@ -1,11 +1,7 @@
 {
   "canonical_storage": "keywayk09/tv-papertrader main/data",
-  "capture_errors": {
-    "margin": "CSV=RuntimeError:TPEX_CSV_SOURCE_DATE_MISMATCH:margin:2026-12-15; prior=RuntimeError: TPEX_MARGIN_OPENAPI_source_date_mismatch:2026-12-15",
-    "sbl_balance": "CSV=RuntimeError:TPEX_CSV_SOURCE_DATE_MISMATCH:sbl_balance:2026-12-15; prior=RuntimeError: TPEX_SBL_MODERN_exact_date_empty",
-    "sbl_volume": "CSV=RuntimeError:TPEX_CSV_SOURCE_DATE_MISMATCH:sbl_volume:2026-12-15; prior=RuntimeError: TPEX_SBL_MODERN_exact_date_empty"
-  },
-  "captured_at_utc": "2026-12-16T12:13:13.235674Z",
+  "capture_errors": {},
+  "captured_at_utc": "2026-12-16T13:14:58.413952Z",
   "datasets": {
     "institutional": {
       "endpoint": "https://www.tpex.org.tw/www/zh-tw/insti/dailyTrade?type=Daily&sect=EW&date=115%2F12%2F16&id=&response=json",
@@ -13,16 +9,33 @@
       "row_count": 893,
       "sha256": "bed7510265d38b9c3cbe7b196340d2f2271c1028dbb1032046a994d92b1bbcfc",
       "source_date": "2026-12-16"
+    },
+    "margin": {
+      "endpoint": "https://www.tpex.org.tw/web/stock/margin_trading/margin_balance/margin_bal_result.php?l=zh-tw&o=data",
+      "file": "margin.json",
+      "row_count": 931,
+      "sha256": "9662c0f2548ec6bff2e25d37b2c5773712412c8947335a4baad9c1f4c433d15a",
+      "source_date": "2026-12-16"
+    },
+    "sbl_balance": {
+      "endpoint": "https://www.tpex.org.tw/www/zh-tw/margin/sbl?date=2026%2F12%2F16&id=&response=json",
+      "file": "sbl_balance.json",
+      "row_count": 941,
+      "sha256": "f61d20d3f0d751d10cef1b2496cdd5f6af74c9a65d9d6600bf589911a138318b",
+      "source_date": "2026-12-16"
+    },
+    "sbl_volume": {
+      "endpoint": "https://www.tpex.org.tw/www/zh-tw/margin/sbl?date=2026%2F12%2F16&id=&response=json",
+      "file": "sbl_volume.json",
+      "row_count": 941,
+      "sha256": "155ae5bed7a1d901fa94a1f3c42626ff9ad63763903e3c9583281704bab339c7",
+      "source_date": "2026-12-16"
     }
   },
-  "missing_datasets": [
-    "margin",
-    "sbl_balance",
-    "sbl_volume"
-  ],
+  "missing_datasets": [],
   "schema": "TPEX_OFFICIAL_RELAY_V2",
   "source_owner": "TPEx",
-  "status": "PARTIAL",
+  "status": "COMPLETE",
   "trade_date": "2026-12-16",
   "transport": "GitHub hosted runner exact-date official TPEx JSON API with legacy official fallback"
 }
