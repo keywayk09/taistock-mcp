@@ -29,8 +29,6 @@ function service(env: Env): FamilyOhlcReadService | null {
   if ((env as any)?.OHLC_DATABASE_READ) return null;
   const hasDirectReadConfig = Boolean(
     String((env as any)?.GITHUB_DATA_REPO ?? "").trim()
-    || String((env as any)?.GITHUB_DATA_TOKEN ?? "").trim()
-    || String((env as any)?.GITHUB_TOKEN ?? "").trim()
     || String((env as any)?.FUGLE_API_KEY ?? "").trim(),
   );
   return hasDirectReadConfig ? createCrossAccountReadService(env) as FamilyOhlcReadService : null;
