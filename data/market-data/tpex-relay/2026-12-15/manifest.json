@@ -1,11 +1,7 @@
 {
   "canonical_storage": "keywayk09/tv-papertrader main/data",
-  "capture_errors": {
-    "margin": "HTTPError: HTTP Error 522: <none>",
-    "sbl_balance": "RuntimeError: TPEX_SBL_MODERN_exact_date_empty",
-    "sbl_volume": "RuntimeError: TPEX_SBL_MODERN_exact_date_empty"
-  },
-  "captured_at_utc": "2026-12-15T11:40:48.494822Z",
+  "capture_errors": {},
+  "captured_at_utc": "2026-12-16T04:19:56.503021Z",
   "datasets": {
     "institutional": {
       "endpoint": "https://www.tpex.org.tw/www/zh-tw/insti/dailyTrade?type=Daily&sect=EW&date=115%2F12%2F15&id=&response=json",
@@ -13,16 +9,33 @@
       "row_count": 877,
       "sha256": "f1dbd1e06a3fd25f9cd4c93287c932948564e42b4c1b1b0b52eb0b5640453dd7",
       "source_date": "2026-12-15"
+    },
+    "margin": {
+      "endpoint": "https://www.tpex.org.tw/www/zh-tw/margin/balance?date=115%2F12%2F15&id=&response=json",
+      "file": "margin.json",
+      "row_count": 931,
+      "sha256": "0ae21ce4bd4f0016e58ee1cee2fdde4459b8f9d94721e34d4a008115f4001a26",
+      "source_date": "2026-12-15"
+    },
+    "sbl_balance": {
+      "endpoint": "https://www.tpex.org.tw/www/zh-tw/margin/sbl?date=2026%2F12%2F15&id=&response=json",
+      "file": "sbl_balance.json",
+      "row_count": 941,
+      "sha256": "bcd9300078476dd7807a4541923bf11570913db962874398f8e7c00840751c70",
+      "source_date": "2026-12-15"
+    },
+    "sbl_volume": {
+      "endpoint": "https://www.tpex.org.tw/www/zh-tw/margin/sbl?date=2026%2F12%2F15&id=&response=json",
+      "file": "sbl_volume.json",
+      "row_count": 941,
+      "sha256": "58f3fe42d4d9a66975dcea68c3a94ed4880718c39c73eb5dccf4d7b6b5f93540",
+      "source_date": "2026-12-15"
     }
   },
-  "missing_datasets": [
-    "margin",
-    "sbl_balance",
-    "sbl_volume"
-  ],
+  "missing_datasets": [],
   "schema": "TPEX_OFFICIAL_RELAY_V2",
   "source_owner": "TPEx",
-  "status": "PARTIAL",
+  "status": "COMPLETE",
   "trade_date": "2026-12-15",
   "transport": "GitHub hosted runner exact-date official TPEx JSON API with legacy official fallback"
 }
