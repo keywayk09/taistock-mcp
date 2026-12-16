@@ -731,10 +731,20 @@ import {qualifyTpexCompletedSession,parseTpexDailyEvidence} from "../src/v6/tpex
  const header="資料日期,代號,名稱,收盤,漲跌,開盤,最高,最低,成交股數,成交金額,成交筆數\n";
  const csv=parseTpexOfficialClose(header+"115/12/10,1815,富喬,113,+3,116,118.5,112,1000,113000,1\n115/12/10,3115,富榮綱,----,----,----,----,----,0,0,0\n",date,roster.map(r=>r.symbol));
  const q=qualifyTpexCompletedSession(csv,rows,roster,date,now,2);
+ assert.equal(q.display_rows.length,2);
+ const readOnlyLoader=createCompletedSessionLoader(async()=>q,()=>now,true);
+ const readOnly=await optionalCompletedSessionRanking(date,"value",20,false,readOnlyLoader,()=>now);
+ assert.equal(readOnly?.status,"COMPLETED_SESSION_DISPLAY_ONLY");
+ assert.equal(readOnly?.data?.length,1);
+ assert.equal(readOnly?.formal_research_eligible,false);
+ assert.equal(readOnly?.decision_eligible,false);
+ assert.equal(readOnly?.after_close_research_eligible,false);
+ await assert.rejects(createCompletedSessionLoader(async()=>q,()=>now)(date),/CACHE_CONTRACT/);
  assert.equal(q.classification_coverage,1);assert.equal(q.actual_trade_price_coverage,0.5);
  assert.equal(q.rows.length,0);assert.equal(q.after_close_research_eligible,false);assert.equal(q.decision_eligible,false);assert.equal(q.production_eligible,false);assert.equal(q.intraday_eligible,false);
  const bad=parseTpexDailyEvidence({...raw,tables:[{fields,data:[["1815","富喬","116","118.5","112","114","1000","113000","+3"],raw.tables[0].data[1]]} ]},date);
  assert.equal(qualifyTpexCompletedSession(csv,bad,roster,date,now,2).rows.length,0);
+ assert.equal(qualifyTpexCompletedSession(csv,bad,roster,date,now,2).display_rows.length,0);
  assert.throws(()=>qualifyTpexCompletedSession(csv,rows,roster,date,now),/ROSTER_COVERAGE/);
  assert.throws(()=>qualifyTpexCompletedSession(csv,rows,roster,date,now-120000,2),/WINDOW/);
 }

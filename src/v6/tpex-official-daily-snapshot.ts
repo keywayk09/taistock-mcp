@@ -75,12 +75,12 @@ export function qualifyTpexCompletedSession(csv:Awaited<ReturnType<typeof loadTp
   const rejected=new Set([...comparison.missing,...comparison.mismatched.map(r=>r.symbol)]);
   const accepted=roster.filter(r=>!rejected.has(r.symbol)).map(r=>({...rows.get(r.symbol)!.row,sector:r.sector}));
   if(accepted.length!==comparison.classified)throw Error("TPEX_DAILY_CLASSIFIED_COUNT");
-  return {...comparison,rows:comparison.after_close_research_eligible?accepted:[],production_eligible:false as const,decision_eligible:false as const,intraday_eligible:false as const};
+  return {...comparison,rows:comparison.after_close_research_eligible?accepted:[],display_rows:comparison.classification_eligible?accepted:[],production_eligible:false as const,decision_eligible:false as const,intraday_eligible:false as const};
 }
 
 type CompletedSession=ReturnType<typeof qualifyTpexCompletedSession>;
 type CompletedSessionRanking="gainers"|"losers"|"volume"|"value";
-export async function loadQualifiedTpexCompletedSession(date:string,rosterLoader=loadSharedOfficialIsin,jsonLoader=probeTpexDaily,csvLoader=loadTpexOfficialClose,clock=Date.now){
+export async function loadTpexCompletedSessionEvidence(date:string,rosterLoader=loadSharedOfficialIsin,jsonLoader=probeTpexDaily,csvLoader=loadTpexOfficialClose,clock=Date.now){
   if(!isTpexCloseWindow(date,clock()))throw Error("TPEX_COMPLETED_SESSION_WINDOW");
   const roster=await rosterLoader("otc",date);
   if(roster.market!=="otc"||roster.publication_date!==date||!["OFFICIAL_HTML","VERIFIED_RELAY"].includes(roster.source??"")||roster.rows.length<ISIN_MINIMUM.otc)throw Error("TPEX_COMPLETED_SESSION_ROSTER");
@@ -88,13 +88,36 @@ export async function loadQualifiedTpexCompletedSession(date:string,rosterLoader
   const json=await jsonLoader(date);
   const csv=await csvLoader(date,roster.rows.map(r=>r.symbol));
   if(json.status!=="OBSERVED"||json.date!==date)throw Error("TPEX_COMPLETED_SESSION_JSON_UNAVAILABLE");
-  const result=qualifyTpexCompletedSession(csv,json.rows,roster.rows,date,clock(),ISIN_MINIMUM.otc);
+  return qualifyTpexCompletedSession(csv,json.rows,roster.rows,date,clock(),ISIN_MINIMUM.otc);
+}
+
+// Strict research remains an independent 98% actual trade-price gate.
+export async function loadQualifiedTpexCompletedSession(date:string,rosterLoader=loadSharedOfficialIsin,jsonLoader=probeTpexDaily,csvLoader=loadTpexOfficialClose,clock=Date.now){
+  const result=await loadTpexCompletedSessionEvidence(date,rosterLoader,jsonLoader,csvLoader,clock);
   if(!result.after_close_research_eligible)throw Error("TPEX_COMPLETED_SESSION_COVERAGE");
   return result;
 }
+
+// Read-only display may use dual-confirmed classifications without treating
+// a no-trade security as an actual trade price or promoting research access.
+export function completedSessionDisplayRows(value:CompletedSession,date:string,now:number):StableSnapshotRow[]{
+  if(!isTpexCloseWindow(date,now)||value.date!==date||value.scope!=="AFTER_CLOSE_RESEARCH_ONLY"||
+    value.production_eligible!==false||value.decision_eligible!==false||value.intraday_eligible!==false||
+    value.classification_eligible!==true||value.classification_coverage<0.98||
+    value.display_rows.length!==value.classified||value.classified!==value.verified_close+value.explicit_no_trade||
+    value.classified+value.missing.length+value.mismatched.length!==value.expected_roster_count||
+    new Set([...value.display_rows.map(r=>r.symbol),...value.missing,...value.mismatched.map(r=>r.symbol)]).size!==value.expected_roster_count||
+    value.display_rows.filter(r=>r.price_status==="TRADE_VERIFIED").length!==value.verified_close||
+    value.display_rows.filter(r=>r.price_status==="NO_TRADE").length!==value.explicit_no_trade||
+    value.display_rows.some(r=>r.market!=="TPEx"||normalizeSnapshotDate(r.last_updated)!==date||
+      (r.price_status==="TRADE_VERIFIED" ? r.close===null||r.close<=0||r.trade_volume===null||r.trade_volume<=0||r.trade_value===null||r.trade_value<=0||r.trade_value_basis!=="official" :
+        r.price_status!=="NO_TRADE"||r.close!==null||r.trade_volume!==0||r.trade_value!==0)))
+    throw Error("TPEX_COMPLETED_SESSION_DISPLAY_CONTRACT");
+  return value.display_rows;
+}
 // A per-isolate single flight and short cooldown keep optional display requests
 // from multiplying source calls. Only valid same-date completed rows are cached.
-export function createCompletedSessionLoader(load=loadQualifiedTpexCompletedSession,clock=Date.now){
+export function createCompletedSessionLoader(load=loadQualifiedTpexCompletedSession,clock=Date.now,readonlyDisplay=false){
   let cache:{date:string;at:number;value:CompletedSession}|null=null;
   let active:{date:string;promise:Promise<CompletedSession>}|null=null;
   let failure:{date:string;at:number;reason:string}|null=null;
@@ -104,7 +127,8 @@ export function createCompletedSessionLoader(load=loadQualifiedTpexCompletedSess
     if(active?.date===date)return structuredClone(await active.promise);
     if(failure?.date===date&&clock()-failure.at>=0&&clock()-failure.at<30000)throw Error("TPEX_COMPLETED_SESSION_COOLDOWN:"+failure.reason);
     const promise=load(date).then(value=>{
-      if(!isTpexCloseWindow(date,clock())||value.date!==date||!value.after_close_research_eligible||value.rows.length!==value.classified||value.decision_eligible!==false||value.intraday_eligible!==false||value.production_eligible!==false)throw Error("TPEX_COMPLETED_SESSION_CACHE_CONTRACT");
+      if(readonlyDisplay) completedSessionDisplayRows(value,date,clock());
+      else if(!isTpexCloseWindow(date,clock())||value.date!==date||!value.after_close_research_eligible||value.rows.length!==value.classified||value.decision_eligible!==false||value.intraday_eligible!==false||value.production_eligible!==false)throw Error("TPEX_COMPLETED_SESSION_CACHE_CONTRACT");
       cache={date,at:clock(),value:structuredClone(value)};failure=null;return value;
     }).catch(e=>{failure={date,at:clock(),reason:String(e)};throw e;});
     active={date,promise};
@@ -112,10 +136,11 @@ export function createCompletedSessionLoader(load=loadQualifiedTpexCompletedSess
   };
 }
 export const loadSharedCompletedSession=createCompletedSessionLoader();
+export const loadSharedReadonlyCompletedSession=createCompletedSessionLoader(loadTpexCompletedSessionEvidence,Date.now,true);
 // Separate display field only: never changes READY, current_date_eligible,
 // decision_eligible or full_market_usable of the current-quote path.
 export const COMPLETED_SESSION_DISPLAY_MAX_WAIT_MS=12_000;
-export async function optionalCompletedSessionRanking(date:string,ranking:CompletedSessionRanking,topN:number,currentRankingEligible:boolean,loader=loadSharedCompletedSession,clock=Date.now,remainingMs=COMPLETED_SESSION_DISPLAY_MAX_WAIT_MS){
+export async function optionalCompletedSessionRanking(date:string,ranking:CompletedSessionRanking,topN:number,currentRankingEligible:boolean,loader=loadSharedReadonlyCompletedSession,clock=Date.now,remainingMs=COMPLETED_SESSION_DISPLAY_MAX_WAIT_MS){
   if(currentRankingEligible||!isTpexCloseWindow(date,clock()))return null;
   const unavailable=(reason:string)=>({date,status:"UNAVAILABLE" as const,reason,data:null,decision_eligible:false as const,intraday_eligible:false as const,production_eligible:false as const});
   const budget=Math.min(COMPLETED_SESSION_DISPLAY_MAX_WAIT_MS,Math.floor(remainingMs));
@@ -126,8 +151,8 @@ export async function optionalCompletedSessionRanking(date:string,ranking:Comple
     const result=await boundedOptionalRead(async()=>({value:await loader(date)}),budget,reason=>({reason}));
     if("reason" in result)return unavailable(result.reason);
     const value=result.value;
-    if(!isTpexCloseWindow(date,clock())||value.date!==date||!value.after_close_research_eligible||value.rows.length!==value.classified||value.decision_eligible!==false||value.intraday_eligible!==false||value.production_eligible!==false)throw Error("TPEX_COMPLETED_SESSION_DISPLAY_CONTRACT");
-    const {rows,...receipt}=value;
-    return {...receipt,status:"COMPLETED_SESSION_DISPLAY_ONLY" as const,data:rankingRows(rows,ranking,topN),decision_eligible:false as const,intraday_eligible:false as const};
+    const display=completedSessionDisplayRows(value,date,clock());
+    const {rows,display_rows,...receipt}=value;
+    return {...receipt,status:"COMPLETED_SESSION_DISPLAY_ONLY" as const,formal_research_eligible:false as const,data:rankingRows(display,ranking,topN),decision_eligible:false as const,intraday_eligible:false as const};
   }catch(e){return {date,status:"UNAVAILABLE" as const,reason:String(e),data:null,decision_eligible:false as const,intraday_eligible:false as const,production_eligible:false as const};}
 }

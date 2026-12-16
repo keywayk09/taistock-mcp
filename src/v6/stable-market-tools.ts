@@ -20,7 +20,7 @@ import { loadMisRowsWithIdentityRecovery } from "./mis-row-identity-recovery";
 import { loadTpexTradeStatus } from "./tpex-trade-status";
 import { loadOfficialIsinSnapshot, selectListedIsinFallback } from "./official-isin-mis";
 import { isOrdinaryStock, normalizeMisOtcRow, rankingRows, inspectMarketPriceQuality, type MisPriceStatus } from "./mis-price-identity";
-import { optionalCompletedSessionRanking, loadSharedCompletedSession, COMPLETED_SESSION_DISPLAY_MAX_WAIT_MS } from "./tpex-official-daily-snapshot";
+import { optionalCompletedSessionRanking, loadSharedReadonlyCompletedSession, completedSessionDisplayRows, COMPLETED_SESSION_DISPLAY_MAX_WAIT_MS } from "./tpex-official-daily-snapshot";
 import { isTpexCloseWindow } from "./tpex-official-close";
 import { boundedOptionalRead } from "./bounded-optional-read";
 import { marketPriceCoverage } from "./market-price-coverage";
@@ -691,18 +691,20 @@ export async function buildPartialMarketRegime(
   includeSectors: boolean,
   topSectors: number,
   remainingMs: number,
-  loader = loadSharedCompletedSession,
+  loader = loadSharedReadonlyCompletedSession,
   clock = Date.now,
 ) {
   const date = dateQuality.expected_date;
   const base = {status:"PRICE_COVERAGE_INCOMPLETE" as const, decision_eligible:false as const,
     full_market_usable:false as const, date_quality:dateQuality, price_quality:priceQuality};
   if (!universe.usable || !dateQuality.current_date_eligible || priceQuality.price_eligible) return base;
-  const listed = priceQuality.listed.price_eligible ? {
-    status:"LISTED_DISPLAY_ONLY", decision_eligible:false, date,
+  const listedRows=universe.TWSE.rows.filter(r=>r.price_status==="TRADE_VERIFIED"&&r.close!==null&&r.close>0);
+  const listed = listedRows.length ? {
+    status:priceQuality.listed.price_eligible?"LISTED_DISPLAY_ONLY":"OBSERVED_SUBSET_ONLY", decision_eligible:false, formal_research_eligible:false, date,
     provider:universe.TWSE.provider, coverage:priceQuality.listed,
-    market:aggregateMarket(universe.TWSE.rows),
-    sectors:includeSectors?sectorAggregation(universe.TWSE.rows,topSectors):null,
+    trade_value_scope:"MAY_INCLUDE_LAST_X_VOLUME_ESTIMATES",
+    market:aggregateMarket(listedRows),
+    sectors:includeSectors?sectorAggregation(listedRows,topSectors):null,
   } : null;
   const otcRows = universe.TPEx.rows.filter(r=>r.price_status==="TRADE_VERIFIED" && r.close!==null && r.close>0);
   const observed = otcRows.length ? {
@@ -724,30 +726,32 @@ export async function buildPartialMarketRegime(
   try {
   const roster = new Map(universe.TPEx.rows.map(r=>[r.symbol,r.name.normalize("NFKC").replace(/\s/g,"")]));
   const expected = universe.TPEx.expected_roster_count ?? universe.TPEx.normalized_count;
-  const accepted = new Set(value.rows.map(r=>r.symbol));
+  const displayRows=completedSessionDisplayRows(value,date,clock());
+  const accepted = new Set(displayRows.map(r=>r.symbol));
   const rejected = [...value.missing,...value.mismatched.map(r=>r.symbol)];
   const accounted = [...accepted,...rejected];
   let coverage: ReturnType<typeof marketPriceCoverage>;
   try { coverage = marketPriceCoverage({requested:expected, verifiedPrice:value.verified_close, noTrade:value.explicit_no_trade}); }
   catch { return {...partial, otc_completed_session_display:unavailable("TPEX_COMPLETED_SESSION_COVERAGE_CONTRACT")}; }
   if (!isTpexCloseWindow(date,clock()) || value.date!==date || value.scope!=="AFTER_CLOSE_RESEARCH_ONLY" ||
-      !value.after_close_research_eligible || !coverage.trade_price_eligible ||
+      !coverage.classification_eligible ||
       value.decision_eligible!==false || value.intraday_eligible!==false || value.production_eligible!==false ||
-      value.expected_roster_count!==expected || roster.size!==expected || universe.TPEx.rows.length!==expected ||
-      value.rows.length!==value.classified || value.rows.length!==coverage.classified || accepted.size!==value.rows.length ||
-      accounted.length!==expected || new Set(accounted).size!==expected || accounted.some(s=>!roster.has(s)) ||
-      value.rows.filter(r=>r.price_status==="TRADE_VERIFIED").length!==coverage.verified_price ||
-      value.rows.filter(r=>r.price_status==="NO_TRADE").length!==coverage.no_trade ||
-      value.rows.some(r=>r.market!=="TPEx" || normalizeSnapshotDate(r.last_updated)!==date ||
-        roster.get(r.symbol)!==r.name.normalize("NFKC").replace(/\s/g,"") ||
+      value.expected_roster_count!==expected || roster.size!==universe.TPEx.rows.length || roster.size>expected ||
+      displayRows.length!==value.classified || displayRows.length!==coverage.classified || accepted.size!==displayRows.length ||
+      accounted.length!==expected || new Set(accounted).size!==expected || [...roster.keys()].some(s=>!accounted.includes(s)) ||
+      displayRows.filter(r=>r.price_status==="TRADE_VERIFIED").length!==coverage.verified_price ||
+      displayRows.filter(r=>r.price_status==="NO_TRADE").length!==coverage.no_trade ||
+      displayRows.some(r=>r.market!=="TPEx" || normalizeSnapshotDate(r.last_updated)!==date ||
+        (roster.has(r.symbol)&&roster.get(r.symbol)!==r.name.normalize("NFKC").replace(/\s/g,"")) ||
         (r.price_status==="TRADE_VERIFIED" ? r.trade_value_basis!=="official" || r.close===null || r.close<=0 || r.change_percent===null || r.trade_value===null || r.trade_value<=0 || r.trade_volume===null || r.trade_volume<=0 :
           r.price_status!=="NO_TRADE" || r.close!==null || r.trade_volume!==0 || r.trade_value!==0))) {
     return {...partial, otc_completed_session_display:unavailable("TPEX_COMPLETED_SESSION_DISPLAY_CONTRACT")};
   }
   return {...partial, otc_completed_session_display:{status:"COMPLETED_SESSION_DISPLAY_ONLY", date,
     decision_eligible:false, intraday_eligible:false, production_eligible:false,
-    source:"TPEx exact-date official CSV+JSON round-lot close", coverage,
-    market:aggregateMarket(value.rows), sectors:includeSectors?sectorAggregation(value.rows,topSectors):null}};
+    source:"TPEx exact-date official CSV+JSON round-lot close", coverage, formal_research_eligible:false,
+    missing:value.missing, mismatched:value.mismatched, after_close_research_eligible:value.after_close_research_eligible,
+    market:aggregateMarket(displayRows), sectors:includeSectors?sectorAggregation(displayRows,topSectors):null}};
   } catch { return {...partial, otc_completed_session_display:unavailable("TPEX_COMPLETED_SESSION_DISPLAY_CONTRACT")}; }
 }
 
