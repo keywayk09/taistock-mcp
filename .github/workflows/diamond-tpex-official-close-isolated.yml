@@ -137,24 +137,30 @@ jobs:
           FAMILY_EXISTING_KEY: ${{ secrets.MOM_GPT_API_KEY }}
         run: |
           python3 - <<'PY'
-          import json, os, urllib.request, urllib.error
+          import json, os, subprocess, tempfile, pathlib
           base = 'https://taistock-mcp.keywayk09.workers.dev'
-          class NoRedirect(urllib.request.HTTPRedirectHandler):
-              def redirect_request(self, *args, **kwargs):
-                  return None
-          opener = urllib.request.build_opener(NoRedirect())
+          # Use the same curl transport as the successful production smoke.
+          # Keep any existing credential out of process arguments and logs.
           def read(path, key=None, payload=None):
-              headers={'Accept':'application/json'}
-              if key: headers['Authorization']='Bearer '+key
-              if payload is not None: headers['Content-Type']='application/json'
-              req=urllib.request.Request(base+path,headers=headers,data=None if payload is None else json.dumps(payload,ensure_ascii=False).encode())
-              try:
-                  with opener.open(req,timeout=65) as res:
-                      raw=res.read(2_000_001)
-                      if len(raw)>2_000_000: raise RuntimeError('response_limit')
-                      return res.status,json.loads(raw)
-              except urllib.error.HTTPError as exc:
-                  return exc.code,{}
+              with tempfile.TemporaryDirectory() as directory:
+                  body=pathlib.Path(directory)/'body'
+                  headers=pathlib.Path(directory)/'headers'
+                  config=[]
+                  if key: config.append('header = '+json.dumps('Authorization: Bearer '+key))
+                  args=['curl','--silent','--show-error','--max-time','65','--max-filesize','2000000','--output',str(body),'--dump-header',str(headers),'--write-out','%{http_code}','--config','-']
+                  if payload is not None:
+                      args+=['--header','Content-Type: application/json','--data-binary',json.dumps(payload,ensure_ascii=False)]
+                  args+=[base+path]
+                  proc=subprocess.run(args,input='\n'.join(config),text=True,capture_output=True)
+                  if proc.returncode:
+                      raise RuntimeError('FAMILY_CURL_TRANSPORT:'+str(proc.returncode))
+                  code=int(proc.stdout)
+                  try: result=json.loads(body.read_text(encoding='utf-8'))
+                  except (ValueError, UnicodeError): result={}
+                  if code==403:
+                      safe=[line for line in headers.read_text(errors='replace').splitlines() if line.lower().startswith(('server:','cf-mitigated:','content-type:'))]
+                      print('FAMILY_HTTP_403_HEADERS '+json.dumps(safe),flush=True)
+                  return code,result
           code, health=read('/health')
           f=health.get('family_mcp',{})
           print('FAMILY_HEALTH '+json.dumps({'http':code,'status':health.get('status'),'endpoint':f.get('endpoint'),'oauth_required':f.get('oauth_required'),'oauth_kv_bound':f.get('oauth_kv_bound'),'login_secret_configured':f.get('login_secret_configured'),'access':f.get('access'),'owner_private_context':f.get('owner_private_context'),'tools':f.get('tools')},ensure_ascii=False))
