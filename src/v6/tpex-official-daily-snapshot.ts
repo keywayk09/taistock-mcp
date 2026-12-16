@@ -3,7 +3,8 @@ import {boundedOptionalRead} from "./bounded-optional-read.ts";
 import {normalizeSnapshotDate} from "./market-snapshot-date.ts";
 import {isOrdinaryStock,rankingRows} from "./mis-price-identity.ts";
 import {loadSharedOfficialIsin,ISIN_MINIMUM} from "./official-isin-mis.ts";
-import {isTpexCloseWindow,compareTpexCompletedSession,loadTpexOfficialClose} from "./tpex-official-close.ts";
+import {isTpexCloseWindow,compareTpexCompletedSession,loadTpexOfficialClose,parseTpexOfficialClose,decodeTpexOfficialClose,TPEX_OFFICIAL_CLOSE_URL} from "./tpex-official-close.ts";
+import {boundedBody,ISIN_RELAY_ROOT} from "./official-isin-roster.ts";
 import type {StableSnapshotRow} from "./stable-market-tools.ts";
 export type DailyEvidenceRow={symbol:string;classification:"VERIFIED"|"NO_TRADE"|"UNKNOWN";volume:number|null;row:StableSnapshotRow};
  const tidy=(v:unknown)=>String(v??"").replace(/<[^>]*>/g,"").replace(/\s/g,"");
@@ -79,15 +80,46 @@ export function qualifyTpexCompletedSession(csv:Awaited<ReturnType<typeof loadTp
 }
 
 type CompletedSession=ReturnType<typeof qualifyTpexCompletedSession>;
+const completedJsonUrl=(date:string)=>{
+  const url=new URL("https://www.tpex.org.tw/www/zh-tw/afterTrading/otc");
+  url.search=new URLSearchParams({date:date.replaceAll("-","/"),type:"EW",response:"json"}).toString();
+  return String(url);
+};
+// Hosted relay preserves original official response bytes, not inferred prices.
+// Re-run the identical date, identity, dual-source and coverage gates on read.
+export async function parseCompletedSessionRelay(value:unknown,date:string,roster:readonly {symbol:string;name:string;sector:string}[],now=Date.now(),minimumRoster=ISIN_MINIMUM.otc){
+  if(!isTpexCloseWindow(date,now)||!value||typeof value!=="object")throw Error("TPEX_CLOSE_RELAY_WINDOW");
+  const envelope=value as {schema?:unknown;trade_date?:unknown;source_owner?:unknown;sources?:Record<string,{endpoint?:unknown;sha256?:unknown;bytes?:unknown;base64?:unknown}>};
+  if(envelope.schema!=="TPEX_COMPLETED_SESSION_RAW_RELAY"||envelope.trade_date!==date||envelope.source_owner!=="TPEx")throw Error("TPEX_CLOSE_RELAY_IDENTITY");
+  const decode=async(key:string,endpoint:string)=>{
+    const x=envelope.sources?.[key];
+    if(!x||x.endpoint!==endpoint||typeof x.base64!=="string"||x.base64.length>5_333_336||!Number.isInteger(x.bytes)||Number(x.bytes)<=0||Number(x.bytes)>4_000_000||typeof x.sha256!=="string"||!/^[0-9a-f]{64}$/.test(x.sha256))throw Error("TPEX_CLOSE_RELAY_SOURCE:"+key);
+    const bytes=Uint8Array.from(atob(x.base64),c=>c.charCodeAt(0));
+    const sha=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes))).map(x=>x.toString(16).padStart(2,"0")).join("");
+    if(bytes.length!==x.bytes||sha!==x.sha256)throw Error("TPEX_CLOSE_RELAY_SHA:"+key);
+    return bytes;
+  };
+  const json=await decode("json",completedJsonUrl(date));
+  const csv=await decode("csv",TPEX_OFFICIAL_CLOSE_URL);
+  return qualifyTpexCompletedSession(parseTpexOfficialClose(decodeTpexOfficialClose(csv),date,roster.map(r=>r.symbol)),parseTpexDailyEvidence(JSON.parse(new TextDecoder().decode(json)),date),roster,date,now,minimumRoster);
+}
+async function loadCompletedSessionRelay(date:string,roster:readonly {symbol:string;name:string;sector:string}[],clock=Date.now){
+  const res=await fetch(ISIN_RELAY_ROOT+"/"+date+"/completed-session-raw.json",{redirect:"manual",signal:AbortSignal.timeout(6000),headers:{Accept:"application/json"}});
+  const bytes=await boundedBody(res,11_000_000);
+  return parseCompletedSessionRelay(JSON.parse(new TextDecoder().decode(bytes)),date,roster,clock());
+}
 type CompletedSessionRanking="gainers"|"losers"|"volume"|"value";
 export async function loadTpexCompletedSessionEvidence(date:string,rosterLoader=loadSharedOfficialIsin,jsonLoader=probeTpexDaily,csvLoader=loadTpexOfficialClose,clock=Date.now){
   if(!isTpexCloseWindow(date,clock()))throw Error("TPEX_COMPLETED_SESSION_WINDOW");
   const roster=await rosterLoader("otc",date);
   if(roster.market!=="otc"||roster.publication_date!==date||!["OFFICIAL_HTML","VERIFIED_RELAY"].includes(roster.source??"")||roster.rows.length<ISIN_MINIMUM.otc)throw Error("TPEX_COMPLETED_SESSION_ROSTER");
   if(!isTpexCloseWindow(date,clock()))throw Error("TPEX_COMPLETED_SESSION_DATE_ROLLOVER");
+  if(jsonLoader===probeTpexDaily&&csvLoader===loadTpexOfficialClose){
+    try{return await loadCompletedSessionRelay(date,roster.rows,clock);}catch{/* Existing official direct fallback remains bounded. */}
+  }
   const json=await jsonLoader(date);
-  const csv=await csvLoader(date,roster.rows.map(r=>r.symbol));
   if(json.status!=="OBSERVED"||json.date!==date)throw Error("TPEX_COMPLETED_SESSION_JSON_UNAVAILABLE");
+  const csv=await csvLoader(date,roster.rows.map(r=>r.symbol));
   return qualifyTpexCompletedSession(csv,json.rows,roster.rows,date,clock(),ISIN_MINIMUM.otc);
 }
 
