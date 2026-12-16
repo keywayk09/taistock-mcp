@@ -18,7 +18,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   validate:
-    if: github.repository == 'keywayk09/taistock-mcp' && github.ref_name == 'codex/diamond-r12-isolated-remote-e2e-20261215'
+    if: github.repository == 'keywayk09/taistock-mcp' && github.ref_name == 'codex/diamond-r12-isolated-remote-e2e-20261215' && !contains(github.event.head_commit.message, '[family-live-acceptance]')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -125,3 +125,52 @@ jobs:
           path: artifacts/tpex-completed-session-diagnostics.json
           if-no-files-found: warn
           retention-days: 14
+  family-live-acceptance:
+    if: github.repository == 'keywayk09/taistock-mcp' && github.ref_name == 'codex/diamond-r12-isolated-remote-e2e-20261215' && contains(github.event.head_commit.message, '[family-live-acceptance]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    permissions:
+      contents: read
+    steps:
+      - name: Verify existing Family production read-only endpoints
+        env:
+          FAMILY_EXISTING_KEY: ${{ secrets.MOM_GPT_API_KEY }}
+        run: |
+          python3 - <<'PY'
+          import json, os, urllib.request, urllib.error
+          base = 'https://taistock-mcp.keywayk09.workers.dev'
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs):
+                  return None
+          opener = urllib.request.build_opener(NoRedirect())
+          def read(path, key=None, payload=None):
+              headers={'Accept':'application/json'}
+              if key: headers['Authorization']='Bearer '+key
+              if payload is not None: headers['Content-Type']='application/json'
+              req=urllib.request.Request(base+path,headers=headers,data=None if payload is None else json.dumps(payload,ensure_ascii=False).encode())
+              try:
+                  with opener.open(req,timeout=65) as res:
+                      raw=res.read(2_000_001)
+                      if len(raw)>2_000_000: raise RuntimeError('response_limit')
+                      return res.status,json.loads(raw)
+              except urllib.error.HTTPError as exc:
+                  return exc.code,{}
+          code, health=read('/health')
+          f=health.get('family_mcp',{})
+          print('FAMILY_HEALTH '+json.dumps({'http':code,'status':health.get('status'),'endpoint':f.get('endpoint'),'oauth_required':f.get('oauth_required'),'oauth_kv_bound':f.get('oauth_kv_bound'),'login_secret_configured':f.get('login_secret_configured'),'access':f.get('access'),'owner_private_context':f.get('owner_private_context'),'tools':f.get('tools')},ensure_ascii=False))
+          assert code==200 and f.get('endpoint')=='/family-mcp' and f.get('oauth_required') is True and f.get('oauth_kv_bound') is True and f.get('login_secret_configured') is True and f.get('access')=='READ_ONLY_ALLOWLIST'
+          code, _=read('/api/family/status')
+          print('FAMILY_UNAUTHENTICATED_STATUS '+str(code))
+          assert code==401
+          key=os.environ.get('FAMILY_EXISTING_KEY','').strip()
+          if not key:
+              print('FAMILY_AUTHENTICATED_READ BLOCKED_EXISTING_RUNNER_SECRET_NOT_CONFIGURED')
+              raise SystemExit(2)
+          code, status=read('/api/family/status',key)
+          writes=status.get('capabilities',{}).get('writes')
+          print('FAMILY_AUTHENTICATED_STATUS '+json.dumps({'http':code,'ok':status.get('ok'),'writes':writes,'intelligence_model':status.get('intelligence_model')},ensure_ascii=False))
+          assert code==200 and status.get('ok') is True and writes=='DENIED'
+          code, result=read('/api/family/query',key,{'query':'3105 穩懋 2026-12-16 融資融券及借券餘額','as_of_date':'2026-12-16'})
+          print('FAMILY_QUERY '+json.dumps({'http':code,'ok':result.get('ok'),'status':result.get('status'),'route':result.get('route'),'symbol':result.get('symbol'),'resolved_as_of':result.get('resolved_as_of'),'read_only':result.get('read_only'),'persistence':result.get('persistence')},ensure_ascii=False))
+          assert code==200 and result.get('ok') is True
+          PY
