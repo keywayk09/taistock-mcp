@@ -65,12 +65,14 @@ export function compareMisPriceEvidenceToCompletedSession(evidence:readonly Retu
   return {unknown_observed:unknown.length,comparison_counts:counts,samples,scope:"COMPLETED_SESSION_DIAGNOSTIC_ONLY" as const,pz_used_as_trade:false as const,decision_eligible:false as const};
 }
 type QualityRow={close:number|null;change_percent:number|null;trade_volume:number|null;trade_value:number|null;price_status?:MisPriceStatus};
+export function hasVerifiedMarketPrice(r:QualityRow){
+  return r.close!==null&&r.close>0&&r.change_percent!==null&&r.trade_value!==null&&(r.price_status===undefined||r.price_status==="TRADE_VERIFIED");
+}
 export function inspectMarketPriceQuality(rows:readonly QualityRow[],minimum=0.98,expectedRosterCount=rows.length){
   const total=Math.max(rows.length,expectedRosterCount);
   const knownVolume=rows.filter(r=>r.trade_volume!==null&&Number.isFinite(r.trade_volume)&&r.trade_volume>=0).length;
   const noTrade=rows.filter(r=>r.price_status==="NO_TRADE"&&r.trade_volume===0).length;
-  const verified=rows.filter(r=>r.close!==null&&r.close>0&&r.change_percent!==null&&r.trade_value!==null&&
-    (r.price_status===undefined||r.price_status==="TRADE_VERIFIED")).length;
+  const verified=rows.filter(hasVerifiedMarketPrice).length;
   const classified=verified+noTrade;
   const priceRatio=total?classified/total:0,volumeRatio=total?knownVolume/total:0;
   return {total,verified_price:verified,no_trade:noTrade,unknown_price:total-classified,known_volume:knownVolume,

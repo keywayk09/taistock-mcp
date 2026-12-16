@@ -721,7 +721,8 @@ import {compareTpexCompletedSession} from "../src/v6/tpex-official-close.ts";
 }
 console.log("TPEx dual official representation signed change, volume, value, roster identity and after-close isolation: PASS");
 
-import {qualifyTpexCompletedSession,parseTpexDailyEvidence} from "../src/v6/tpex-official-daily-snapshot.ts";
+import {qualifyTpexCompletedSession,parseTpexDailyEvidence,parseCompletedSessionRelay} from "../src/v6/tpex-official-daily-snapshot.ts";
+import {hasVerifiedMarketPrice} from "../src/v6/mis-price-identity.ts";
 {
  const date="2026-12-10",now=Date.parse(date+"T06:01:00Z");
  const roster=[{symbol:"1815",name:"富喬",sector:"電子"},{symbol:"3115",name:"富榮綱",sector:"其他"}];
@@ -731,6 +732,21 @@ import {qualifyTpexCompletedSession,parseTpexDailyEvidence} from "../src/v6/tpex
  const header="資料日期,代號,名稱,收盤,漲跌,開盤,最高,最低,成交股數,成交金額,成交筆數\n";
  const csv=parseTpexOfficialClose(header+"115/12/10,1815,富喬,113,+3,116,118.5,112,1000,113000,1\n115/12/10,3115,富榮綱,----,----,----,----,----,0,0,0\n",date,roster.map(r=>r.symbol));
  const q=qualifyTpexCompletedSession(csv,rows,roster,date,now,2);
+ const originalCsv=header+"115/12/10,1815,富喬,113,+3,116,118.5,112,1000,113000,1\n115/12/10,3115,富榮綱,----,----,----,----,----,0,0,0\n";
+ const pack=async(body:string,endpoint:string)=>{
+  const bytes=new TextEncoder().encode(body);
+  return {endpoint,bytes:bytes.length,sha256:Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes))).map(x=>x.toString(16).padStart(2,"0")).join(""),base64:Buffer.from(bytes).toString("base64")};
+ };
+ const envelope={schema:"TPEX_COMPLETED_SESSION_RAW_RELAY",trade_date:date,source_owner:"TPEx",sources:{json:await pack(JSON.stringify(raw),"https://www.tpex.org.tw/www/zh-tw/afterTrading/otc?date=2026%2F12%2F10&type=EW&response=json"),csv:await pack(originalCsv,TPEX_OFFICIAL_CLOSE_URL)}};
+ const relay=await parseCompletedSessionRelay(envelope,date,roster,now,2);
+ assert.equal(relay.display_rows.length,2);assert.equal(relay.rows.length,0);assert.equal(relay.after_close_research_eligible,false);
+ await assert.rejects(parseCompletedSessionRelay({...envelope,sources:{...envelope.sources,csv:{...envelope.sources.csv,sha256:"0".repeat(64)}}},date,roster,now,2),/RELAY_SHA/);
+ const listed={...q.display_rows[0],market:"TWSE" as const,symbol:"2330",name:"台積電",price_status:undefined};
+ assert.equal(hasVerifiedMarketPrice(listed),true);
+ assert.equal(hasVerifiedMarketPrice({...listed,price_status:"TRADE_PRICE_UNAVAILABLE"}),false);
+ assert.equal(hasVerifiedMarketPrice({...listed,close:null}),false);
+ assert.equal(inspectMarketPriceQuality([listed]).verified_price,1);
+ assert.match(stable,/const listedRows=universe\.TWSE\.rows\.filter\(hasVerifiedMarketPrice\)/);
  assert.equal(q.display_rows.length,2);
  const readOnlyLoader=createCompletedSessionLoader(async()=>q,()=>now,true);
  const readOnly=await optionalCompletedSessionRanking(date,"value",20,false,readOnlyLoader,()=>now);
