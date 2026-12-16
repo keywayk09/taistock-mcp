@@ -1,3 +1,5 @@
+import {loadIsinRelayForOfficialTradingDate} from "./official-isin-roster.ts";
+import {TPEX_MASTER_SNAPSHOT_SCHEMA} from "./tpex-company-master-store.ts";
 import {resolveLatestTwseTradingDate} from "./twse-trading-calendar-on-demand.ts";
 import {probeTpexDaily,qualifyTpexCompletedSession} from "./tpex-official-daily-snapshot.ts";
 import {loadTpexOfficialClose} from "./tpex-official-close.ts";
@@ -38,10 +40,16 @@ export async function runTpexOfficialCloseConsumer(
   return runTpexIsolatedConsumerCycle(env,target,{
     clock,sessionDate:date,
     isOfficialTradingSession:async requested=>requested===date,
-    // This acceptance reuses the already persisted 2026-12-14 900-row CAS
-    // snapshot. If that immutable record is absent or unreadable, stop; never
-    // rebuild or re-fetch the roster in this acceptance run.
-    loadMaster:async()=>{throw Error("TPEX_OFFICIAL_CLOSE_EXISTING_CAS_MASTER_REQUIRED");},
+    // Reuse the same-session immutable CAS record when present; cold-start
+    // only from the existing exact-date, hash-verified official ISIN relay.
+    loadMaster:async requested=>{
+      if(requested!==date)throw Error("TPEX_COMPLETED_SESSION_MASTER_DATE");
+      const roster=await loadIsinRelayForOfficialTradingDate("otc",requested,fetcher,clock());
+      if(roster.publication_date!==requested||roster.rows.length!==EXPECTED)throw Error("TPEX_CONSUMER_MASTER_NOT_FULL_900");
+      return {schema:TPEX_MASTER_SNAPSHOT_SCHEMA,session_date:requested,
+        captured_at:new Date(clock()).toISOString(),source:"TWSE_ISIN_RELAY" as const,
+        primary_error:null,rows:roster.rows.map(({symbol,name,sector})=>({symbol,name,sector}))};
+    },
     // Each request is settled independently: one source failure must not erase
     // the successful source's digest, date, error state, or per-symbol coverage.
     fetchOfficialClose:async masterRows=>{
