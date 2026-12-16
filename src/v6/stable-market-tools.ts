@@ -19,7 +19,7 @@ import { loadTwseDatedMarket, selectTwseDatedSnapshot } from "./twse-dated-marke
 import { loadMisRowsWithIdentityRecovery } from "./mis-row-identity-recovery";
 import { loadTpexTradeStatus } from "./tpex-trade-status";
 import { loadOfficialIsinSnapshot, selectListedIsinFallback } from "./official-isin-mis";
-import { isOrdinaryStock, normalizeMisOtcRow, rankingRows, inspectMarketPriceQuality, type MisPriceStatus } from "./mis-price-identity";
+import { isOrdinaryStock, normalizeMisOtcRow, rankingRows, inspectMarketPriceQuality, hasVerifiedMarketPrice, type MisPriceStatus } from "./mis-price-identity";
 import { optionalCompletedSessionRanking, loadSharedReadonlyCompletedSession, completedSessionDisplayRows, COMPLETED_SESSION_DISPLAY_MAX_WAIT_MS } from "./tpex-official-daily-snapshot";
 import { isTpexCloseWindow } from "./tpex-official-close";
 import { boundedOptionalRead } from "./bounded-optional-read";
@@ -698,7 +698,7 @@ export async function buildPartialMarketRegime(
   const base = {status:"PRICE_COVERAGE_INCOMPLETE" as const, decision_eligible:false as const,
     full_market_usable:false as const, date_quality:dateQuality, price_quality:priceQuality};
   if (!universe.usable || !dateQuality.current_date_eligible || priceQuality.price_eligible) return base;
-  const listedRows=universe.TWSE.rows.filter(r=>(r.price_status===undefined||r.price_status==="TRADE_VERIFIED")&&r.close!==null&&r.close>0&&r.change_percent!==null&&r.trade_value!==null);
+  const listedRows=universe.TWSE.rows.filter(hasVerifiedMarketPrice);
   const listed = listedRows.length ? {
     status:priceQuality.listed.price_eligible?"LISTED_DISPLAY_ONLY":"OBSERVED_SUBSET_ONLY", decision_eligible:false, formal_research_eligible:false, date,
     provider:universe.TWSE.provider, coverage:priceQuality.listed,

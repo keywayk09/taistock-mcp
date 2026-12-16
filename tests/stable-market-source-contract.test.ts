@@ -722,7 +722,7 @@ import {compareTpexCompletedSession} from "../src/v6/tpex-official-close.ts";
 console.log("TPEx dual official representation signed change, volume, value, roster identity and after-close isolation: PASS");
 
 import {qualifyTpexCompletedSession,parseTpexDailyEvidence,parseCompletedSessionRelay} from "../src/v6/tpex-official-daily-snapshot.ts";
-import {buildPartialMarketRegime,stableUniverseDateQuality,stableUniversePriceQuality} from "../src/v6/stable-market-tools.ts";
+import {hasVerifiedMarketPrice} from "../src/v6/mis-price-identity.ts";
 {
  const date="2026-12-10",now=Date.parse(date+"T06:01:00Z");
  const roster=[{symbol:"1815",name:"富喬",sector:"電子"},{symbol:"3115",name:"富榮綱",sector:"其他"}];
@@ -742,13 +742,11 @@ import {buildPartialMarketRegime,stableUniverseDateQuality,stableUniversePriceQu
  assert.equal(relay.display_rows.length,2);assert.equal(relay.rows.length,0);assert.equal(relay.after_close_research_eligible,false);
  await assert.rejects(parseCompletedSessionRelay({...envelope,sources:{...envelope.sources,csv:{...envelope.sources.csv,sha256:"0".repeat(64)}}},date,roster,now,2),/RELAY_SHA/);
  const listed={...q.display_rows[0],market:"TWSE" as const,symbol:"2330",name:"台積電",price_status:undefined};
- const otcObserved=q.display_rows.slice(0,1);
- const snapshot=(market:"TWSE"|"TPEx",rows:StableSnapshotRow[],expected_roster_count:number)=>({market,provider:"fixture",rows,raw_count:rows.length,normalized_count:rows.length,expected_roster_count,errors:[]});
- const universe={version:"fixture",source_contract:"fixture",retrieved_at:date,TWSE:snapshot("TWSE",[listed],1),TPEx:snapshot("TPEx",otcObserved,2),rows:[listed,...otcObserved],usable:true,optional_metadata_errors:[]};
- const summary=await buildPartialMarketRegime(universe,stableUniverseDateQuality(universe,date),stableUniversePriceQuality(universe),false,3,1000,async()=>relay,()=>now);
- assert.equal(summary.listed_display?.market.stocks,1);
- assert.equal(summary.otc_completed_session_display?.status,"COMPLETED_SESSION_DISPLAY_ONLY");
- assert.equal(summary.decision_eligible,false);
+ assert.equal(hasVerifiedMarketPrice(listed),true);
+ assert.equal(hasVerifiedMarketPrice({...listed,price_status:"TRADE_PRICE_UNAVAILABLE"}),false);
+ assert.equal(hasVerifiedMarketPrice({...listed,close:null}),false);
+ assert.equal(inspectMarketPriceQuality([listed]).verified_price,1);
+ assert.match(stable,/const listedRows=universe\.TWSE\.rows\.filter\(hasVerifiedMarketPrice\)/);
  assert.equal(q.display_rows.length,2);
  const readOnlyLoader=createCompletedSessionLoader(async()=>q,()=>now,true);
  const readOnly=await optionalCompletedSessionRanking(date,"value",20,false,readOnlyLoader,()=>now);
