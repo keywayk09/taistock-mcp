@@ -77,6 +77,8 @@ jobs:
           set -euo pipefail
           python - <<'PY'
           import datetime as dt
+          import csv
+          import io
           import hashlib
           import json
           import os
@@ -222,6 +224,60 @@ jobs:
               if dates != [expected]:
                   raise RuntimeError(f'{label}_source_date_mismatch:{",".join(dates) if dates else "missing"}')
               return rows
+
+          # Exact-date official open-data CSV fallback; compact ROC dates are
+          # normalized by the same existing official JSON date parser.
+          def parse_chip_csv(raw, day, name):
+              if len(raw) > 4_000_000:
+                  raise RuntimeError('TPEX_CSV_BODY_LIMIT')
+              try:
+                  text = raw.decode('utf-8-sig')
+              except UnicodeDecodeError:
+                  text = raw.decode('cp950')
+              specs = {
+                  'margin': ('代號', '名稱', {'融資前日餘額':'前資餘額', '融資今日餘額':'資餘額', '融券前日餘額':'前券餘額', '融券今日餘額':'券餘額'}),
+                  'sbl_balance': ('股票代號', '股票名稱', {'SecuritiesBorrowingBalancePreviousDay':'借券賣出前日餘額', 'SecuritiesBorrowingSale':'借券賣出當日賣出', 'SecuritiesBorrowingReturn':'借券賣出當日還券', 'SecuritiesBorrowingAdjustment':'借券賣出當日調整數額', 'SecuritiesBorrowingBalanceOfTheMarketDay':'借券賣出當日餘額', 'AvailableVolumesForSBLShortSale':'次一營業日可借券賣出限額'}),
+                  'sbl_volume': ('代號', '名稱', {'SBLVolume':'借券賣出成交張數', 'SBLAmount':'借券賣出成交金額'}),
+              }
+              symbol_key, name_key, mapping = specs[name]
+              reader = csv.DictReader(io.StringIO(text))
+              headers = reader.fieldnames or []
+              required = {'資料日期', symbol_key, name_key, *mapping.values()}
+              if len(headers) != len(set(headers)) or not required.issubset(headers):
+                  raise RuntimeError('TPEX_CSV_HEADER_MISMATCH:' + name)
+              rows, seen = [], set()
+              for row in reader:
+                  if not any(v for v in row.values()):
+                      continue
+                  if None in row or any(row.get(k) is None for k in required):
+                      raise RuntimeError('TPEX_CSV_ROW_SHAPE:' + name)
+                  actual = normalize_openapi_date(row['資料日期'])
+                  if actual != day.isoformat():
+                      raise RuntimeError(f'TPEX_CSV_SOURCE_DATE_MISMATCH:{name}:{actual}')
+                  symbol = row[symbol_key].strip()
+                  company = row[name_key].strip()
+                  if not re.fullmatch(r'[0-9A-Z]{4,12}', symbol) or not company or symbol in seen:
+                      raise RuntimeError('TPEX_CSV_IDENTITY:' + name + ':' + symbol)
+                  seen.add(symbol)
+                  identity = {'證券代號':symbol, '證券名稱':company} if name == 'margin' else {'SecuritiesCompanyCode':symbol, 'CompanyName':company}
+                  rows.append({'Date':actual, **identity, **{target:row[source].strip() for target,source in mapping.items()}})
+              if not rows:
+                  raise RuntimeError('TPEX_CSV_EMPTY:' + name)
+              return rows
+
+          def fetch_chip_csv(day, name):
+              endpoints = {
+                  'margin': 'https://www.tpex.org.tw/web/stock/margin_trading/margin_balance/margin_bal_result.php?l=zh-tw&o=data',
+                  'sbl_balance': 'https://www.tpex.org.tw/web/stock/margin_trading/margin_sbl/margin_sbl_result.php?l=zh-tw&o=data',
+                  'sbl_volume': 'https://www.tpex.org.tw/web/stock/aftertrading/short/shtsell_result.php?l=zh-tw&o=data',
+              }
+              endpoint = endpoints[name]
+              req = urllib.request.Request(endpoint, headers={**HEADERS,'Accept':'text/csv,*/*'})
+              with urllib.request.urlopen(req, timeout=25) as response:
+                  if response.status != 200 or '/errors' in response.geturl():
+                      raise RuntimeError('TPEX_CSV_HTTP:' + name)
+                  raw = response.read(4_000_001)
+              return parse_chip_csv(raw, day, name), endpoint
 
           def dataset_valid(base, trade_date, name, meta):
               if not isinstance(meta, dict):
@@ -398,6 +454,22 @@ jobs:
                           manifest['capture_errors']['sbl_volume'] = message
                       print(f'sbl WAIT {message}')
 
+              if changed:
+                  manifest['captured_at_utc'] = now
+
+              # Only fetch missing datasets; valid same-date cached rows are never replaced.
+              for name in ('margin', 'sbl_balance', 'sbl_volume'):
+                  if name in manifest['datasets']:
+                      continue
+                  try:
+                      rows, endpoint = fetch_chip_csv(day, name)
+                      write_dataset(base, manifest, trade_date, name, rows, endpoint)
+                      changed = True
+                      print(f'{name} CSV READY {trade_date} rows={len(rows)}')
+                  except Exception as exc:
+                      prior = manifest['capture_errors'].get(name, '')
+                      manifest['capture_errors'][name] = (f'CSV={type(exc).__name__}:{exc}; prior={prior}')[:300]
+                      print(f'{name} CSV WAIT {manifest["capture_errors"][name]}')
               if changed:
                   manifest['captured_at_utc'] = now
 
