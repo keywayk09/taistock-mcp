@@ -25,13 +25,75 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Capture official CSV fallback for missing chip datasets
+        if: contains(github.event.head_commit.message, '[tpex-chip-capture]')
+        run: |
+          python3 - <<'PY'
+          import csv, io, json, hashlib, pathlib, urllib.request, datetime, re
+          date = '2026-12-16'
+          root = pathlib.Path('artifacts/tpex-chip-csv')
+          root.mkdir(parents=True, exist_ok=True)
+          urls = {
+              'margin': 'https://www.tpex.org.tw/web/stock/margin_trading/margin_balance/margin_bal_result.php?l=zh-tw&o=data',
+              'sbl_balance': 'https://www.tpex.org.tw/web/stock/margin_trading/margin_sbl/margin_sbl_result.php?l=zh-tw&o=data',
+              'sbl_volume': 'https://www.tpex.org.tw/web/stock/aftertrading/short/shtsell_result.php?l=zh-tw&o=data',
+          }
+          def norm(v):
+              s = re.sub(r'\s+', '', v).lstrip('\ufeff')
+              m = re.fullmatch(r'(\d{3,4})[/.-](\d{1,2})[/.-](\d{1,2})', s)
+              if not m: return None
+              y, a, b = map(int, m.groups())
+              try: return datetime.date(y+1911 if y<1911 else y,a,b).isoformat()
+              except ValueError: return None
+          result = {}
+          for name,url in urls.items():
+              try:
+                  req = urllib.request.Request(url, headers={'User-Agent':'Mozilla/5.0','Accept':'text/csv,*/*'})
+                  with urllib.request.urlopen(req,timeout=25) as response:
+                      if response.status!=200 or '/errors' in response.geturl(): raise ValueError('invalid HTTP response')
+                      raw = response.read(4_000_001)
+                  if len(raw)>4_000_000: raise ValueError('response too large')
+                  (root/(name+'.raw.csv')).write_bytes(raw)
+                  try: decoded=raw.decode('utf-8-sig')
+                  except UnicodeDecodeError: decoded=raw.decode('cp950')
+                  table=list(csv.reader(io.StringIO(decoded)))
+                  headers=[(i,row) for i,row in enumerate(table[:20]) if any(re.sub(r'\s+','',v) in ('資料日期','日期') for v in row) and any(re.sub(r'\s+','',v) in ('代號','證券代號','股票代號') for v in row)]
+                  if len(headers)!=1: raise ValueError('date/identity header unavailable')
+                  i,header=headers[0]
+                  names=[re.sub(r'\s+','',v) for v in header]
+                  di=next(j for j,v in enumerate(names) if v in ('資料日期','日期'))
+                  si=next(j for j,v in enumerate(names) if v in ('代號','證券代號','股票代號'))
+                  rows=[row for row in table[i+1:] if len(row)>max(di,si) and re.fullmatch(r'[0-9A-Z]{4,12}',row[si].strip())]
+                  dates=sorted(set(norm(row[di]) or 'INVALID' for row in rows))
+                  if not rows or dates!=[date]: raise ValueError('date mismatch or empty: '+str(dates))
+                  ids=[row[si].strip() for row in rows]
+                  if len(ids)!=len(set(ids)): raise ValueError('duplicate symbol')
+                  result[name]={'status':'OBSERVED','date':date,'rows':len(rows),'sha256':hashlib.sha256(raw).hexdigest(),'url':url,'headers':header}
+              except Exception as exc:
+                  result[name]={'status':'UNAVAILABLE','url':url,'error':str(exc)}
+              print(name, json.dumps(result[name],ensure_ascii=False),flush=True)
+          (root/'receipts.json').write_text(json.dumps(result,ensure_ascii=False,indent=2),encoding='utf-8')
+          PY
+      - name: Preserve captured chip CSV and date receipts
+        if: always() && contains(github.event.head_commit.message, '[tpex-chip-capture]')
+        uses: actions/upload-artifact@v4
+        with:
+          name: tpex-chip-csv-${{ github.run_id }}
+          path: artifacts/tpex-chip-csv/
+          if-no-files-found: error
+          retention-days: 14
       - uses: actions/setup-node@v4
+        if: "!contains(github.event.head_commit.message, '[tpex-chip-capture]')"
         with:
           node-version: 22
       - run: npm install --ignore-scripts --no-package-lock --no-audit --no-fund
+        if: "!contains(github.event.head_commit.message, '[tpex-chip-capture]')"
       - run: npm run type-check
+        if: "!contains(github.event.head_commit.message, '[tpex-chip-capture]')"
       - run: npx tsc --noEmit --project isolated/diamond/tsconfig.json
+        if: "!contains(github.event.head_commit.message, '[tpex-chip-capture]')"
       - run: node --experimental-strip-types --test isolated/diamond/tests/tpex-completed-session-diagnostics.test.mjs
+        if: "!contains(github.event.head_commit.message, '[tpex-chip-capture]')"
   live-completed-session:
     needs: validate
     if: (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[tpex-live-acceptance]'))) && needs.validate.result == 'success' && github.repository == 'keywayk09/taistock-mcp' && github.ref_name == 'codex/diamond-r12-isolated-remote-e2e-20261215'
