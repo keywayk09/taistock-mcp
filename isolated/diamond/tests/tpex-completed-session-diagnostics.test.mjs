@@ -81,3 +81,13 @@ test("same-day completed session uses official open-data URL and rejects stale r
   assert.equal(good.verified_close,1);
   await assert.rejects(loadTpexOfficialClose(date,["1234"],async()=>new Response(csvText.replace("115/12/14","115/12/11")),today,proof),/TPEX_CLOSE_DATE/);
 });
+
+test("official close requests run sequentially and preserve both results",async()=>{
+  const order=[];
+  const result=await settleTpexOfficialCloseSources(
+    async()=>{order.push("json-start");await Promise.resolve();order.push("json-end");return 1;},
+    async()=>{order.push("csv-start");await Promise.resolve();order.push("csv-end");return 2;},
+  );
+  assert.deepEqual(order,["json-start","json-end","csv-start","csv-end"]);
+  assert.deepEqual(result,{json:{status:"fulfilled",value:1},csv:{status:"fulfilled",value:2}});
+});

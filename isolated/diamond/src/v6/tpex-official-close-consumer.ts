@@ -14,7 +14,10 @@ export function tpexCompletedSessionCalendarAsOf(now:number){
 }
 /** Keep each official representation observable even when its peer rejects. */
 export async function settleTpexOfficialCloseSources<J,C>(loadJson:()=>Promise<J>,loadCsv:()=>Promise<C>){
-  const [json,csv]=await Promise.allSettled([loadJson(),loadCsv()]);
+  // The two transports share the official host. Serialize their bounded reads
+  // to avoid simultaneous connection contention; still settle each independently.
+  const [json]=await Promise.allSettled([Promise.resolve().then(loadJson)]);
+  const [csv]=await Promise.allSettled([Promise.resolve().then(loadCsv)]);
   return {json,csv};
 }
 export function classifyTpexSourceFailure(error:unknown){
@@ -114,6 +117,9 @@ export async function runTpexOfficialCloseConsumer(
       }))??[];
       return {quotes,source_receipts,dual_source_qualified:!!qualified,
         diagnostics:{date,expected_roster_count:masterRows.length,failure_class,source_coverage,symbol_coverage,
+          // Preserve only actually matched rows for offline GPT analysis.
+          // This diagnostic output never authorizes a production or live decision.
+          matched_daily_rows:qualified?.symbol_rows??[],
           canonical_write_allowed:false as const,intraday_eligible:false as const,decision_eligible:false as const}};
     },
     fetchMis:async()=>{throw Error("TPEX_OFFICIAL_CLOSE_MIS_MUST_NOT_BE_CALLED");},
