@@ -7,8 +7,15 @@
       "recorded_at": "2026-12-14T16:54:37.524Z",
       "session_date": "2026-12-14",
       "source": "TWSE_ISIN_RELAY"
+    },
+    {
+      "key": "2026-12-16:e193a74f282cd55e59c58292237b241457e38e88b65944eddd75160790186888",
+      "path": "data/diamond/tpex-company-master-snapshots/v1/records/353b93e453eb65ff1a9d611e52c21654282823b9.json",
+      "recorded_at": "2026-12-16T11:10:31.992Z",
+      "session_date": "2026-12-16",
+      "source": "TWSE_ISIN_RELAY"
     }
   ],
   "schema_version": "diamond-github-collection-index/v1",
-  "updated_at": "2026-12-14T16:54:40.093Z"
+  "updated_at": "2026-12-16T11:10:34.128Z"
 }
