@@ -129,10 +129,10 @@ async function readStockCanonicalOhlc(env: Env, args: ReadOhlcArgs) {
   let paths: string[];
   if (timeframe === "1d") {
     paths = yearsBetween(from, to).map((year) => `data/OHLC/tw/1d/${year}/${symbol}.csv`);
-  } else if (timeframe === "5m") {
+  } else if (timeframe === "5m" || timeframe === "1m") {
     paths = datesBetween(from, to).map((date) => {
       const [year, month, day] = date.split("-");
-      return `data/OHLC/tw/5m/${year}/${month}/${day}/${symbol}.csv`;
+      return `data/OHLC/tw/${timeframe}/${year}/${month}/${day}/${symbol}.csv`;
     });
   } else {
     return { ok: false, blocked: true, status: "UNAVAILABLE", data_status: "UNAVAILABLE", error: "UNSUPPORTED_TIMEFRAME" };

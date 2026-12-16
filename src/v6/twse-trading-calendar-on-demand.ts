@@ -180,6 +180,36 @@ export async function resolveTwseTradingWindowStart(input: {
   throw new Error(`unable_to_resolve_trading_window:${input.trading_days}`);
 }
 
+export async function resolveLatestTwseTradingDate(input: {
+  as_of: string;
+  fetcher?: FetchLike;
+}) {
+  if (!validIsoDate(input.as_of)) throw new Error("invalid_as_of_date");
+  const fetcher = input.fetcher ?? fetch;
+  const loadedByYear = new Map<number, YearCalendar>();
+  for (let offset = 0; offset <= 31; offset += 1) {
+    const date = shiftDays(input.as_of, -offset);
+    if (isWeekend(date)) continue;
+    const year = Number(date.slice(0, 4));
+    let calendar = loadedByYear.get(year);
+    if (!calendar) {
+      calendar = await loadYearCalendar(year, fetcher);
+      loadedByYear.set(year, calendar);
+    }
+    if (calendar.closed_dates.has(date)) continue;
+    return {
+      version: TWSE_TRADING_CALENDAR_ON_DEMAND_VERSION,
+      as_of: input.as_of,
+      trading_date: date,
+      date_resolution: date === input.as_of ? "SAME_DAY" as const : "PREVIOUS_OFFICIAL_TRADING_DAY" as const,
+      source: "TWSE official historical holiday schedule",
+      calendar_sources: [...loadedByYear.values()].map(item => ({year: item.year, mode: item.source_mode, source_url: item.source_url})),
+      guessed_calendar_day_substitution: false as const,
+    };
+  }
+  throw new Error("unable_to_resolve_latest_trading_date");
+}
+
 export function resetTwseTradingCalendarCacheForTests() {
   calendarCache.clear();
 }

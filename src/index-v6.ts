@@ -113,6 +113,7 @@ const publicAppHandler = {
           formal_blind_canary_endpoint: "/health/formal-blind",
           full_market_scan_contract: "tw-full-market-source-contract/v1.0.0",
           full_market_scan_policy: "FROZEN_TWSE_OPENAPI_PLUS_MOPSFIN_TWSE_MIS; NO_FUGLE_RANKING; NO_FINMIND_REQUIRED; NO_DIRECT_TPEX_QUOTES",
+          full_market_scan_authorized_extension: "EXACT_DATE_TWSE_ISIN_MIS_BACKUP; 98_PERCENT_ROSTER_AND_PRICE_GATES; NO_NEW_WRITER_OR_SCHEDULE",
           swing_screen_policy: "FROZEN_FULL_MARKET_PREFILTER_PLUS_FUGLE_PER_SYMBOL_HISTORY; NO_FINMIND_REQUIRED",
         },
         mcp_endpoint: "/my-mcp",
@@ -156,7 +157,7 @@ const publicAppHandler = {
     }
 
     if (url.pathname === "/health/full-market" && request.method === "GET") {
-      const { loadStableMarketUniverse, stableUniverseDateQuality, STABLE_MARKET_SOURCE_CONTRACT, STABLE_MARKET_TOOLS_VERSION } = await import("./v6/stable-market-tools");
+      const { loadStableMarketUniverse, stableUniverseDateQuality, stableUniversePriceQuality, STABLE_MARKET_SOURCE_CONTRACT, STABLE_MARKET_TOOLS_VERSION } = await import("./v6/stable-market-tools");
       // Production smoke retries and concurrent health readers must share the
       // same bounded external fan-out instead of starting a fresh MIS sweep.
       const result = await loadStableMarketUniverse();
@@ -164,6 +165,8 @@ const publicAppHandler = {
         status: result.usable ? "ok" : "degraded",
         usable: result.usable,
         coverage_only: true,
+        price_quality: stableUniversePriceQuality(result),
+        decision_eligible: stableUniverseDateQuality(result).current_date_eligible&&stableUniversePriceQuality(result).price_eligible,
         date_quality: stableUniverseDateQuality(result),
         current_date_eligible: stableUniverseDateQuality(result).current_date_eligible,
         version: STABLE_MARKET_TOOLS_VERSION,

@@ -271,6 +271,12 @@ async function putTextOnce(env: Env, path: string, text: string, currentSha: str
       return { ok: false as const, conflict: true as const, status: 409 };
     }
     const sha = await memorySha(text);
+    // Model the GitHub Contents compare-and-swap atomically after the async hash.
+    // A concurrent writer may have advanced the map while the hash was pending.
+    const latest = mem.get(normalized);
+    if ((latest?.sha ?? null) !== currentSha) {
+      return { ok: false as const, conflict: true as const, status: 409 };
+    }
     mem.set(normalized, { sha, text });
     return { ok: true as const, conflict: false as const, status: existing ? 200 : 201, sha };
   }

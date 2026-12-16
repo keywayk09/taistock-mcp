@@ -5,6 +5,12 @@ import {mkdtemp,readFile,rm} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 const date="2026-12-10",fixtureNow=Date.parse(date+"T03:00:00Z");
+const resolveTradingDate=async({as_of}:{as_of:string})=>({
+ as_of,trading_date:date,
+ date_resolution:as_of===date?"SAME_DAY" as const:"PREVIOUS_OFFICIAL_TRADING_DAY" as const,
+ calendar_sources:[{year:2026,mode:"LIVE_OFFICIAL" as const,source_url:"fixture://twse-calendar"}],
+ guessed_calendar_day_substitution:false as const,
+});
 const line=(code:string,isin:string,market="上櫃")=>"<tr><td>"+code+"　測試</td><td>"+isin+"</td><td>2020/01/01</td><td>"+market+"</td><td>半導體</td><td>ESVUFR</td></tr>";
 const page=(rows:string,day="2026/12/10")=>"<html>最近更新日期: "+day+"<table>"+rows+"</table></html>";
 const a=line("5347","TW0005347001"),b=line("6488","TW0006488001");
@@ -64,20 +70,31 @@ import {createPublishedRosterHealthReader} from "../src/v6/published-roster-heal
   const source=m==="tse"?fullListed:large;
   const e=await createIsinRelayEnvelope({...source,publication_date:d},undefined,time);
   return parseIsinRelayEnvelope(e,m,d,undefined,time);
- },()=>time);
+ },resolveTradingDate,()=>time);
  const [partial,shared]=await Promise.all([read(),read()]);
  assert.equal(partial.status,"PARTIAL");assert.equal(partial.markets[0].rows,0);assert.equal(partial.markets[1].rows,881);
  assert.equal(shared.markets[1].cache_status,"SHARED_INFLIGHT");assert.deepEqual(calls,{tse:1,otc:1});
  assert.equal((await read()).markets[1].cache_status,"REUSED");assert.deepEqual(calls,{tse:1,otc:1});
  listedReady=true;time+=30_001;
  const recovered=await read();assert.equal(recovered.ready,true);assert.equal(recovered.decision_eligible,false);assert.equal(recovered.price_eligible,false);assert.deepEqual(calls,{tse:2,otc:2});
- const newIsolate=createPublishedRosterHealthReader(async()=>{throw Error("COLD_START_RELAY_UNAVAILABLE")},()=>time);
+ const newIsolate=createPublishedRosterHealthReader(async()=>{throw Error("COLD_START_RELAY_UNAVAILABLE")},resolveTradingDate,()=>time);
  assert.equal((await newIsolate()).ready,false);
- const wrong=createPublishedRosterHealthReader(async(m,d)=>({...large,market:m,publication_date:d,source:"OFFICIAL_HTML"}),()=>time);
+ const wrong=createPublishedRosterHealthReader(async(m,d)=>({...large,market:m,publication_date:d,source:"OFFICIAL_HTML"}),resolveTradingDate,()=>time);
  assert.equal((await wrong()).status,"UNAVAILABLE");
- let tick=fixtureNow;
- const rollover=createPublishedRosterHealthReader(async(m,d)=>{tick=fixtureNow+86400000;return {...large,market:m,publication_date:d,source:"VERIFIED_RELAY"}},()=>tick);
- assert.equal((await rollover()).ready,false);
+ let tick=fixtureNow,rolloverLoads=0;
+ const rollover=createPublishedRosterHealthReader(async(m,d)=>{
+  const source=m==="tse"?fullListed:large;
+  const envelope=await createIsinRelayEnvelope({...source,publication_date:d},undefined,fixtureNow);
+  const parsed=await parseIsinRelayEnvelope(envelope,m,d,undefined,fixtureNow);
+  rolloverLoads++;
+  if(rolloverLoads===2)tick=fixtureNow+86400000;
+  return parsed;
+ },resolveTradingDate,()=>tick);
+ const rolled=await rollover();
+ assert.equal(rolloverLoads,2);
+ assert.equal(rolled.ready,false);
+ assert.equal(rolled.status,"UNAVAILABLE");
+ assert.equal(rolled.markets.every(m=>m.rows===0&&m.source==="UNAVAILABLE"),true);
  console.log("Published roster Worker consumer partial, shared read, recovery, cold isolate, source and rollover gates: PASS");
 }
 

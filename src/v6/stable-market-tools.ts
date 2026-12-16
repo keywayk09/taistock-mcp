@@ -10,21 +10,32 @@ import {
   type Obj,
 } from "./common";
 import { probeGitHubDataRead } from "./github-user-data";
-import { loadTpexCompanyMasterWithFallback, loadTpexCompanyMasterJson, loadTpexCompanyMasterRelay, createTpexSnapshotLoader, TPEX_FALLBACK_MINIMUM } from "./tpex-company-master-recovery";
+import { loadTpexCompanyMasterWithFallback, loadTpexCompanyMasterJson, loadTpexCompanyMasterRelay, createTpexSnapshotLoader, createTpexMasterSessionLoader, TPEX_FALLBACK_MINIMUM, transportOnlyMasterFailure } from "./tpex-company-master-recovery";
+import { loadFreshTpexQuotes, loadTpexMasterSnapshot, persistTpexMasterSnapshot } from "./tpex-company-master-store";
 import { resolveScopedMarketRankings } from "./scoped-market-ranking";
 import { aggregateMarket, regimeFromAggregate } from "./market-breadth";
-import { inspectMarketSnapshotDate, taipeiSnapshotDate } from "./market-snapshot-date";
+import { inspectMarketSnapshotDate, taipeiSnapshotDate, normalizeSnapshotDate } from "./market-snapshot-date";
 import { loadTwseDatedMarket, selectTwseDatedSnapshot } from "./twse-dated-market-fallback";
-import { loadMisBatchesWithRecovery } from "./mis-batch-recovery";
+import { loadMisRowsWithIdentityRecovery } from "./mis-row-identity-recovery";
+import { loadTpexTradeStatus } from "./tpex-trade-status";
+import { loadOfficialIsinSnapshot, selectListedIsinFallback } from "./official-isin-mis";
 import { isOrdinaryStock, normalizeMisOtcRow, rankingRows, inspectMarketPriceQuality, type MisPriceStatus } from "./mis-price-identity";
+import { optionalCompletedSessionRanking, loadSharedReadonlyCompletedSession, completedSessionDisplayRows, COMPLETED_SESSION_DISPLAY_MAX_WAIT_MS } from "./tpex-official-daily-snapshot";
+import { isTpexCloseWindow } from "./tpex-official-close";
+import { boundedOptionalRead } from "./bounded-optional-read";
+import { marketPriceCoverage } from "./market-price-coverage";
 
 /**
- * Frozen full-market source contract.
+ * Full-market source contract with the owner-authorized exact-date ISIN/MIS extension (PR279).
  *
  * Required market-wide path:
  * - TWSE quotes: TWSE OpenAPI STOCK_DAY_ALL
  * - TPEx universe: MOPSFIN t187ap03_O.csv
  * - TPEx quotes: TWSE MIS otc_<symbol>.tw batches
+ * - TPEx master outage: same-day TWSE ISIN ordinary-stock universe, then MIS OTC.
+ * - Stale listed daily table: same-day TWSE ISIN ordinary-stock universe, then MIS TSE.
+ * - Listed ISIN roster unavailable: independently exact-date TWSE listed company JSON, then the same MIS TSE census.
+ * The existing wire contract ID remains compatible; source providers identify the extension.
  *
  * Fugle market snapshots/rankings and FinMind are intentionally NOT required
  * for market-wide scanning. They previously failed from Cloudflare egress with
@@ -81,6 +92,7 @@ export type MarketSnapshot = {
   rows: StableSnapshotRow[];
   raw_count: number;
   normalized_count: number;
+  expected_roster_count?: number;
   errors: string[];
   fallback_errors?: string[];
 };
@@ -283,8 +295,17 @@ export async function selectTwseOfficialSnapshot(
   return selectTwseDatedSnapshot(primary, meta, MIN_COVERAGE.TWSE, now, loader);
 }
 
-async function loadTwseOfficial(meta: Map<string, CompanyMeta>): Promise<MarketSnapshot> {
-  return selectTwseOfficialSnapshot(await loadTwseOpenApi(meta), meta);
+async function loadTwseOfficial(meta: Map<string, CompanyMeta>, beforeMis=async()=>{}): Promise<MarketSnapshot> {
+  const primary=await selectTwseOfficialSnapshot(await loadTwseOpenApi(meta), meta);
+  const now=Date.now(),date=taipeiSnapshotDate(now);
+  const local=new Date(now+8*3600000),hour=local.getUTCHours();
+  // MIS is not a substitute for a previous-session official daily table outside
+  // the daytime trading window; the dated official after-close source stays first.
+  if(local.getUTCDay()===0||local.getUTCDay()===6||hour<9||hour>=17)return primary;
+  return selectListedIsinFallback(primary,date,async()=>{
+    await beforeMis();
+    return loadOfficialIsinSnapshot("tse",date);
+  });
 }
 
 function chunked<T>(items: T[], size: number) {
@@ -312,10 +333,11 @@ async function fetchMisOtcBatch(symbols: string[], timeoutMs: number): Promise<O
   let body: any;
   try { body = JSON.parse(text); }
   catch { throw new Error("TWSE MIS OTC returned invalid JSON"); }
-  if (String(body?.rtcode ?? "0000") !== "0000") {
+  if (String(body?.rtcode ?? "") !== "0000") {
     throw new Error(`TWSE MIS OTC rtcode=${String(body?.rtcode)} ${String(body?.rtmessage ?? "")}`);
   }
-  return Array.isArray(body?.msgArray) ? (body.msgArray as unknown[]).map(rec) : [];
+  if (!Array.isArray(body?.msgArray) || body.msgArray.some((row: unknown)=>!row||typeof row!=="object"||Array.isArray(row))) throw new Error("TWSE MIS OTC response schema");
+  return (body.msgArray as unknown[]).map(rec);
 }
 
 
@@ -324,22 +346,11 @@ async function loadTpexMopsMis(universe: CompanyMeta[]): Promise<MarketSnapshot>
     if (universe.length < MIN_COVERAGE.TPEx) throw new Error(`MOPSFIN TPEx ordinary-stock universe only ${universe.length}`);
     const meta = new Map(universe.map((item) => [item.symbol, item]));
     const batches = chunked(universe.map((item) => item.symbol), MIS_BATCH_SIZE);
-    const {results,recovered,partialRows}=await loadMisBatchesWithRecovery<Obj>(batches,MIS_MAX_CONCURRENCY,fetchMisOtcBatch);
-    const raw: Obj[] = [...partialRows];
-    const errors: string[] = [];
-    results.forEach((result, index) => {
-      if (result.status === "fulfilled") raw.push(...result.value);
-      else errors.push(`MIS batch ${index + 1}/${batches.length}: ${errorText(result.reason)}`);
-    });
-    const deduped = new Map<string, StableSnapshotRow>();
-    for (const item of raw) {
-      const symbol = String(item.c ?? "").trim();
-      const fallback = meta.get(symbol);
-      if (!fallback) continue;
-      const row = normalizeMisOtcRow(item, fallback);
-      if (row) deduped.set(row.symbol, row);
-    }
-    const rows = [...deduped.values()];
+    const result=await loadMisRowsWithIdentityRecovery<Obj,StableSnapshotRow>(batches,MIS_MAX_CONCURRENCY,fetchMisOtcBatch,item=>{
+      const fallback=meta.get(String(item.c??"").trim());
+      return fallback?normalizeMisOtcRow(item,fallback):null;
+    },"otc",taipeiSnapshotDate(),Date.now,loadTpexTradeStatus);
+    const {rows,errors}=result;
     const completenessRatio = universe.length ? rows.length / universe.length : 0;
     if (rows.length < MIN_COVERAGE.TPEx) errors.push(`MOPSFIN+MIS normalized TPEx coverage only ${rows.length}/${universe.length}`);
     if (completenessRatio < MIN_TPEX_COMPLETENESS_RATIO) {
@@ -349,34 +360,86 @@ async function loadTpexMopsMis(universe: CompanyMeta[]): Promise<MarketSnapshot>
       market: "TPEx",
       provider: rows.length ? "MOPSFIN_COMPANY_MASTER_MIS_OTC" : "UNAVAILABLE",
       rows,
-      raw_count: raw.length,
+      raw_count: result.raw_count,
       normalized_count: rows.length,
+      expected_roster_count: universe.length,
       errors,
-      fallback_errors: recovered,
+      fallback_errors: result.fallback_errors,
     };
   } catch (error) {
     return { market: "TPEx", provider: "UNAVAILABLE", rows: [], raw_count: 0, normalized_count: 0, errors: [errorText(error)] };
   }
 }
 
+let persistentMasterEnv: Env | null = null;
+type SharedMasterLoader = () => Promise<Awaited<ReturnType<ReturnType<typeof createTpexMasterSessionLoader>>>>;
+const sharedMasterLoaders = new WeakMap<object, SharedMasterLoader>();
+let transientMasterLoader: SharedMasterLoader | null = null;
+function createSharedMasterLoader(env: Env | null): SharedMasterLoader {
+  const inMemory = createTpexMasterSessionLoader(expectedDate => loadTpexCompanyMasterWithFallback(
+    () => loadCompanyMaster(MOPSFIN_TPEX_COMPANIES_CSV, "TPEx", 4_000),
+    () => loadTpexCompanyMasterJson(expectedDate, fetch, 3_000),
+    TPEX_FALLBACK_MINIMUM,
+    () => loadTpexCompanyMasterRelay(expectedDate),
+  ));
+  return async () => {
+    const date = taipeiSnapshotDate();
+    try {
+      const master = await inMemory();
+      if (env && (env.GITHUB_DATA_TOKEN || env.GITHUB_TOKEN) && master.cache_status === "FRESH") {
+        await persistTpexMasterSnapshot(env, {
+          session_date: date, captured_at: new Date().toISOString(), source: master.source,
+          primary_error: master.primary_error, rows: master.rows,
+        }, TPEX_FALLBACK_MINIMUM);
+      }
+      return master;
+    } catch (error) {
+      if (!env || !transportOnlyMasterFailure(error)) throw error;
+      const persisted = await loadTpexMasterSnapshot(env, date, { minimum: TPEX_FALLBACK_MINIMUM });
+      if (!persisted) throw error;
+      return {
+        rows: persisted.rows, source: persisted.source, primary_error: persisted.primary_error,
+        cache_status: "RECOVERY" as const, cache_age_ms: Date.now() - Date.parse(persisted.captured_at),
+        refresh_error: errorText(error),
+      };
+    }
+  };
+}
+function loadSharedTpexMaster() {
+  if (!persistentMasterEnv) {
+    transientMasterLoader ??= createSharedMasterLoader(null);
+    return transientMasterLoader();
+  }
+  let loader = sharedMasterLoaders.get(persistentMasterEnv);
+  if (!loader) {
+    loader = createSharedMasterLoader(persistentMasterEnv);
+    sharedMasterLoaders.set(persistentMasterEnv, loader);
+  }
+  return loader();
+}
 async function loadTpexSnapshot():Promise<MarketSnapshot>{
   try{
-    const expectedDate=taipeiSnapshotDate();
-    const master=await loadTpexCompanyMasterWithFallback(
-      ()=>loadCompanyMaster(MOPSFIN_TPEX_COMPANIES_CSV,"TPEx",4_000),
-      ()=>loadTpexCompanyMasterJson(expectedDate,fetch,3_000),
-      TPEX_FALLBACK_MINIMUM,
-      ()=>loadTpexCompanyMasterRelay(expectedDate),
-    );
-    const snapshot=await loadTpexMopsMis(master.rows);
+    const master=await loadSharedTpexMaster();
+    const snapshot=await loadFreshTpexQuotes(master, loadTpexMopsMis);
     if(master.source!=="MOPSFIN"){
       snapshot.provider=snapshot.rows.length?master.source+"_COMPANY_MASTER_MIS_OTC":"UNAVAILABLE";
       snapshot.rows=snapshot.rows.map(row=>({...row,source:master.source+" official company master + TWSE MIS OTC quotes"}));
       snapshot.fallback_errors=[...(snapshot.fallback_errors??[]), "MOPSFIN_PRIMARY:"+master.primary_error];
     }
+    if(master.cache_status!=="FRESH"){
+      snapshot.fallback_errors=[...(snapshot.fallback_errors??[]),"MASTER_METADATA_"+master.cache_status+":"+master.cache_age_ms+"ms",...(master.refresh_error?[master.refresh_error]:[])];
+    }
     return snapshot;
   }catch(error){
-    return {market:"TPEx",provider:"UNAVAILABLE",rows:[],raw_count:0,normalized_count:0,errors:[errorText(error)]};
+    // The legacy master chain failed before quotes. Do not run a second full
+    // MIS census just because a quote batch was incomplete.
+    const primaryError=errorText(error);
+    try{
+      const backup=await loadOfficialIsinSnapshot("otc",taipeiSnapshotDate());
+      return {...backup,fallback_errors:[...(backup.fallback_errors??[]),"TPEX_LEGACY_MASTER:"+primaryError]};
+    }catch(fallback){
+      return {market:"TPEx",provider:"UNAVAILABLE",rows:[],raw_count:0,normalized_count:0,errors:[primaryError,"TPEX_ISIN_FALLBACK:"+errorText(fallback)]};
+    }
   }
 }
 const loadSharedTpexSnapshot=createTpexSnapshotLoader(loadTpexSnapshot,
@@ -388,7 +451,7 @@ async function buildStableMarketUniverse(force=false): Promise<StableMarketUnive
   const otcPromise=loadSharedTpexSnapshot(force);
   const listedPromise=loadCompanyMaster(MOPSFIN_TWSE_COMPANIES_CSV,"TWSE").catch(error=>{
     optionalMetadataErrors.push("TWSE company metadata:"+errorText(error));return [] as CompanyMeta[];
-  }).then(meta=>loadTwseOfficial(new Map(meta.map(item=>[item.symbol,item]))));
+  }).then(meta=>loadTwseOfficial(new Map(meta.map(item=>[item.symbol,item])),async()=>{await otcPromise;}));
   const [twse,tpex]=await Promise.all([listedPromise,otcPromise]);
   if(tpex.errors.length)optionalMetadataErrors.push(...tpex.errors.map(error=>"TPEx company universe:"+error));
   return {
@@ -431,8 +494,8 @@ function marketRows(universe: StableMarketUniverse, legacyMarket: LegacyMarket) 
 }
 
 export function stableUniversePriceQuality(universe: StableMarketUniverse) {
-  const listed=inspectMarketPriceQuality(universe.TWSE.rows);
-  const otc=inspectMarketPriceQuality(universe.TPEx.rows);
+  const listed=inspectMarketPriceQuality(universe.TWSE.rows,0.98,universe.TWSE.expected_roster_count);
+  const otc=inspectMarketPriceQuality(universe.TPEx.rows,0.98,universe.TPEx.expected_roster_count);
   return {listed,otc,price_eligible:universe.usable&&listed.price_eligible&&otc.price_eligible};
 }
 
@@ -544,6 +607,8 @@ async function healthData(env: Env, testSymbol: string) {
     source_contract: STABLE_MARKET_SOURCE_CONTRACT,
     full_market_usable: stable.usable,
     coverage_only: true,
+    price_quality: stableUniversePriceQuality(stable),
+    decision_eligible: stableUniverseDateQuality(stable).current_date_eligible&&stableUniversePriceQuality(stable).price_eligible,
     date_quality: stableUniverseDateQuality(stable),
     current_date_eligible: stableUniverseDateQuality(stable).current_date_eligible,
     data,
@@ -571,12 +636,21 @@ export async function loadScopedMarketRankings(
   topN: number,
   loader: (market: LegacyMarket) => Promise<MarketSnapshot> = loadScopedMarket,
 ) {
+  const requestStarted=performance.now();
+  const responseBudget=markets.includes("TSE")?95_000:55_000;
+  const defaultLoader=loader===loadScopedMarket;
+  // A two-market request shares OTC work and sequences listed MIS fallback,
+  // so the existing five-way OTC fan-out cannot compete with three listed calls.
+  if(loader===loadScopedMarket&&markets.includes("TSE")&&markets.includes("OTC")){
+    const otc=loadSharedTpexSnapshot();
+    loader=market=>market==="OTC"?otc:loadTwseOfficial(new Map(),async()=>{await otc;});
+  }
   const qualityByMarket=new Map<LegacyMarket,ReturnType<typeof inspectMarketPriceQuality>>();
   const result = await resolveScopedMarketRankings(markets, MIN_COVERAGE, async market=>{
     const snapshot=await loader(market);
-    qualityByMarket.set(market,inspectMarketPriceQuality(snapshot.rows));
+    qualityByMarket.set(market,inspectMarketPriceQuality(snapshot.rows,0.98,snapshot.expected_roster_count));
     return snapshot;
-  }, rows => rankingRows(rows, ranking, topN),taipeiSnapshotDate(),{TSE:12_000,OTC:30_000});
+  }, rows => rankingRows(rows, ranking, topN),taipeiSnapshotDate(),{TSE:95_000,OTC:55_000});
   const results=result.results.map(row=>{
     const price_quality=qualityByMarket.get(row.market)??null;
     const metricReady=price_quality!==null&&(ranking==="volume"?price_quality.volume_eligible:price_quality.price_eligible);
@@ -590,20 +664,99 @@ export async function loadScopedMarketRankings(
       ...(historicalPartial?{partial_historical_data:row.historical_data}:{}),
     };
   });
+  // Optional after-close display is isolated from current quote eligibility.
+  // Only the real default reader may trigger external I/O, never fixture loaders.
+  const otc=results.find(row=>row.market==="OTC");
+  const remainingDisplayBudget=responseBudget-(performance.now()-requestStarted);
+  const completedSession=defaultLoader&&otc?await optionalCompletedSessionRanking(result.requested_date,ranking,topN,otc.ranking_eligible,undefined,undefined,remainingDisplayBudget):null;
   const ready=results.filter(row=>row.status==="READY").length;
   const status=ready===results.length&&ready>0?"READY":ready>0||results.some(row=>row.status==="PARTIAL")?"PARTIAL":result.status;
   const partial_errors=results.flatMap(row=>row.errors.map(error=>row.market+":"+error));
   return {
-    source: "TWSE official + MOPSFIN/TWSE MIS",
+    source: "TWSE official + MOPSFIN/TWSE MIS; exact-date ISIN backup",
     version: STABLE_MARKET_TOOLS_VERSION,
     source_contract: STABLE_MARKET_SOURCE_CONTRACT,
     ranking, retrieved_at: new Date().toISOString(),
     ...result,results,status,partial_errors,
+    ...(completedSession?{otc_completed_session_display:completedSession}:{}),
     full_market_usable:results.length===2&&results.every(row=>row.decision_eligible),
   };
 }
 
+// Existing R12 partial market summary candidate; no decision-gate promotion.
+export async function buildPartialMarketRegime(
+  universe: StableMarketUniverse,
+  dateQuality: ReturnType<typeof stableUniverseDateQuality>,
+  priceQuality: ReturnType<typeof stableUniversePriceQuality>,
+  includeSectors: boolean,
+  topSectors: number,
+  remainingMs: number,
+  loader = loadSharedReadonlyCompletedSession,
+  clock = Date.now,
+) {
+  const date = dateQuality.expected_date;
+  const base = {status:"PRICE_COVERAGE_INCOMPLETE" as const, decision_eligible:false as const,
+    full_market_usable:false as const, date_quality:dateQuality, price_quality:priceQuality};
+  if (!universe.usable || !dateQuality.current_date_eligible || priceQuality.price_eligible) return base;
+  const listedRows=universe.TWSE.rows.filter(r=>r.price_status==="TRADE_VERIFIED"&&r.close!==null&&r.close>0);
+  const listed = listedRows.length ? {
+    status:priceQuality.listed.price_eligible?"LISTED_DISPLAY_ONLY":"OBSERVED_SUBSET_ONLY", decision_eligible:false, formal_research_eligible:false, date,
+    provider:universe.TWSE.provider, coverage:priceQuality.listed,
+    trade_value_scope:"MAY_INCLUDE_LAST_X_VOLUME_ESTIMATES",
+    market:aggregateMarket(listedRows),
+    sectors:includeSectors?sectorAggregation(listedRows,topSectors):null,
+  } : null;
+  const otcRows = universe.TPEx.rows.filter(r=>r.price_status==="TRADE_VERIFIED" && r.close!==null && r.close>0);
+  const observed = otcRows.length ? {
+    status:"OBSERVED_SUBSET_ONLY", decision_eligible:false, date,
+    provider:universe.TPEx.provider, coverage:priceQuality.otc,
+    trade_value_scope:"MAY_INCLUDE_LAST_X_VOLUME_ESTIMATES",
+    market:aggregateMarket(otcRows),
+  } : null;
+  const partial = {...base, listed_display:listed, otc_observed_display:observed};
+  const unavailable = (reason:string) => ({status:"UNAVAILABLE" as const, date, reason,
+    decision_eligible:false as const, intraday_eligible:false as const, production_eligible:false as const});
+  if (priceQuality.otc.price_eligible) return {...partial, otc_completed_session_display:null};
+  if (!isTpexCloseWindow(date,clock())) return {...partial, otc_completed_session_display:unavailable("TPEX_COMPLETED_SESSION_WINDOW")};
+  const budget = Math.min(COMPLETED_SESSION_DISPLAY_MAX_WAIT_MS, Math.floor(remainingMs));
+  if (!Number.isFinite(budget) || budget<=0) return {...partial, otc_completed_session_display:unavailable("COMPLETED_SESSION_RESPONSE_BUDGET_EXHAUSTED")};
+  const result = await boundedOptionalRead(async()=>({value:await loader(date)}),budget,reason=>({reason}));
+  if ("reason" in result) return {...partial, otc_completed_session_display:unavailable(result.reason)};
+  const value = result.value;
+  try {
+  const roster = new Map(universe.TPEx.rows.map(r=>[r.symbol,r.name.normalize("NFKC").replace(/\s/g,"")]));
+  const expected = universe.TPEx.expected_roster_count ?? universe.TPEx.normalized_count;
+  const displayRows=completedSessionDisplayRows(value,date,clock());
+  const accepted = new Set(displayRows.map(r=>r.symbol));
+  const rejected = [...value.missing,...value.mismatched.map(r=>r.symbol)];
+  const accounted = [...accepted,...rejected];
+  let coverage: ReturnType<typeof marketPriceCoverage>;
+  try { coverage = marketPriceCoverage({requested:expected, verifiedPrice:value.verified_close, noTrade:value.explicit_no_trade}); }
+  catch { return {...partial, otc_completed_session_display:unavailable("TPEX_COMPLETED_SESSION_COVERAGE_CONTRACT")}; }
+  if (!isTpexCloseWindow(date,clock()) || value.date!==date || value.scope!=="AFTER_CLOSE_RESEARCH_ONLY" ||
+      !coverage.classification_eligible ||
+      value.decision_eligible!==false || value.intraday_eligible!==false || value.production_eligible!==false ||
+      value.expected_roster_count!==expected || roster.size!==universe.TPEx.rows.length || roster.size>expected ||
+      displayRows.length!==value.classified || displayRows.length!==coverage.classified || accepted.size!==displayRows.length ||
+      accounted.length!==expected || new Set(accounted).size!==expected || [...roster.keys()].some(s=>!accounted.includes(s)) ||
+      displayRows.filter(r=>r.price_status==="TRADE_VERIFIED").length!==coverage.verified_price ||
+      displayRows.filter(r=>r.price_status==="NO_TRADE").length!==coverage.no_trade ||
+      displayRows.some(r=>r.market!=="TPEx" || normalizeSnapshotDate(r.last_updated)!==date ||
+        (roster.has(r.symbol)&&roster.get(r.symbol)!==r.name.normalize("NFKC").replace(/\s/g,"")) ||
+        (r.price_status==="TRADE_VERIFIED" ? r.trade_value_basis!=="official" || r.close===null || r.close<=0 || r.change_percent===null || r.trade_value===null || r.trade_value<=0 || r.trade_volume===null || r.trade_volume<=0 :
+          r.price_status!=="NO_TRADE" || r.close!==null || r.trade_volume!==0 || r.trade_value!==0))) {
+    return {...partial, otc_completed_session_display:unavailable("TPEX_COMPLETED_SESSION_DISPLAY_CONTRACT")};
+  }
+  return {...partial, otc_completed_session_display:{status:"COMPLETED_SESSION_DISPLAY_ONLY", date,
+    decision_eligible:false, intraday_eligible:false, production_eligible:false,
+    source:"TPEx exact-date official CSV+JSON round-lot close", coverage, formal_research_eligible:false,
+    missing:value.missing, mismatched:value.mismatched, after_close_research_eligible:value.after_close_research_eligible,
+    market:aggregateMarket(displayRows), sectors:includeSectors?sectorAggregation(displayRows,topSectors):null}};
+  } catch { return {...partial, otc_completed_session_display:unavailable("TPEX_COMPLETED_SESSION_DISPLAY_CONTRACT")}; }
+}
+
 export function registerStableMarketTools(server: McpServer, env: Env) {
+  persistentMasterEnv = env;
   server.registerTool("get_market_rankings", {
     description: "穩定版全市場排行：上市走 TWSE 官方，櫃買走 MOPSFIN 公司母表 + TWSE MIS；不依賴 Fugle 排行權限或 FinMind token。",
     inputSchema: {
@@ -623,12 +776,16 @@ export function registerStableMarketTools(server: McpServer, env: Env) {
       top_sectors: z.number().int().min(3).max(20).optional().default(10),
     },
   }, async ({ include_sectors, top_sectors }) => {
+    const requestStarted=performance.now();
     const universe = await loadStableMarketUniverse();
     if (!universe.usable) throw new Error(`全市場資料未達完整門檻：TWSE=${universe.TWSE.normalized_count}, TPEx=${universe.TPEx.normalized_count}; ${[...universe.TWSE.errors, ...universe.TPEx.errors].join("; ")}`);
     const dateQuality = stableUniverseDateQuality(universe);
     if (!dateQuality.current_date_eligible) return { content: [{ type: "text" as const, text: JSON.stringify({ status: "DATE_UNAVAILABLE", decision_eligible: false, date_quality: dateQuality }) }] };
     const priceQuality=stableUniversePriceQuality(universe);
-    if(!priceQuality.price_eligible)return {content:[{type:"text" as const,text:JSON.stringify({status:"PRICE_COVERAGE_INCOMPLETE",decision_eligible:false,date_quality:dateQuality,price_quality:priceQuality})}]};
+    if(!priceQuality.price_eligible){
+      const display=await buildPartialMarketRegime(universe,dateQuality,priceQuality,include_sectors,top_sectors,95_000-(performance.now()-requestStarted));
+      return {content:[{type:"text" as const,text:JSON.stringify(display)}]};
+    }
     const listed = aggregateMarket(universe.TWSE.rows);
     const otc = aggregateMarket(universe.TPEx.rows);
     const combined = aggregateMarket(universe.rows);
