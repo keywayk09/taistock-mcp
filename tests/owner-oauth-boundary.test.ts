@@ -370,4 +370,18 @@ for (const clientId of [
   assert.match(family, /scopesSupported:\s*\[FAMILY_SCOPE, OWNER_SCOPE\]/);
 }
 
+// All issuers must preserve independent grants while retaining explicit revocation.
+{
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  for (const file of ["src/owner-oauth-worker.ts", "src/v6/owner-oauth.ts", "src/v6/family-oauth.ts"]) {
+    const source = fs.readFileSync(path.join(root, file), "utf8");
+    const calls = source.split("completeAuthorization({").slice(1);
+    assert.equal(calls.length, 1, file);
+    assert.match(calls[0].split("});")[0], /revokeExistingGrants:\s*false/, file);
+  }
+  const family = fs.readFileSync(path.join(root, "src/v6/family-oauth.ts"), "utf8");
+  assert.match(family, /refreshTokenTTL:\s*undefined/);
+  assert.match(family, /clientRegistrationTTL:\s*undefined/);
+}
+
 console.log("Owner OAuth boundary contract passed");
