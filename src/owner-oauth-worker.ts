@@ -168,6 +168,8 @@ async function handleStagingAuthorization(request: Request, env: OwnerOAuthWorke
     }
   }
   const { redirectTo } = await env.OAUTH_PROVIDER.completeAuthorization({
+    // Each connection gets its own grant; explicit revocation remains available.
+    revokeExistingGrants: false,
     request: { ...oauthRequest, scope: grantedScopes },
     userId: "owner",
     metadata: { role: "owner", staging: true },
