@@ -474,6 +474,8 @@ export async function handleOwnerAuthorize(request: Request, env: Env) {
     const grantedScopes = ownerGrantScopes(candidate);
     try {
       const { redirectTo } = await env.OAUTH_PROVIDER.completeAuthorization({
+        // Each connection gets its own grant; explicit revocation remains available.
+        revokeExistingGrants: false,
         request: ownerAuthRequest(candidate, grantedScopes),
         userId: "owner",
         metadata: { clientName: OWNER_CONNECTOR_NAME },
