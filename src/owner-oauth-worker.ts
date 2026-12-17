@@ -1,3 +1,4 @@
+import { normalizeRefreshScope } from "./v6/oauth-refresh-scope.ts";
 import { OAuthProvider } from "@cloudflare/workers-oauth-provider";
 
 /**
@@ -274,10 +275,10 @@ export default {
       target.pathname = TOKEN_ENDPOINT;
       const rewritten = new Request(target.toString(), request);
       if (!await ownerTokenTargetIsValid(rewritten, env)) return invalidOwnerTarget();
-      return provider.fetch(rewritten, env, ctx);
+      return provider.fetch(await normalizeRefreshScope(rewritten, env), env, ctx);
     }
 
     if (!await ownerTokenTargetIsValid(request, env)) return invalidOwnerTarget();
-    return provider.fetch(request, env, ctx);
+    return provider.fetch(await normalizeRefreshScope(request, env), env, ctx);
   },
 } satisfies ExportedHandler<OwnerOAuthWorkerEnv>;

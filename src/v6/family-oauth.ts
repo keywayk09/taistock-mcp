@@ -730,6 +730,9 @@ export function createFamilyOAuthProvider(
     allowPlainPKCE: false,
     allowImplicitFlow: false,
     clientIdMetadataDocumentEnabled: true,
+    // Match the dedicated Owner issuer: no calendar expiry for new grants or DCR clients.
+    refreshTokenTTL: undefined,
+    clientRegistrationTTL: undefined,
     resourceMetadata: {
       // Path-scoped protected-resource metadata defines each MCP scope.
       bearer_methods_supported: ["header"],
