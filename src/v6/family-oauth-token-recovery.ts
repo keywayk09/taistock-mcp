@@ -1,4 +1,4 @@
-import { normalizeRefreshScope, prepareGrantLifetimeMigration, recordOAuthTokenFailure } from "./oauth-refresh-scope.ts";
+import { normalizeRefreshScope, prepareGrantLifetimeMigration, recordOAuthTokenFailure, finishPublicClientLifetimeMigration } from "./oauth-refresh-scope.ts";
 type ConcreteFetchHandler = {
   fetch(request: Request, env: Env, ctx: ExecutionContext): Response | Promise<Response>;
 };
@@ -384,7 +384,7 @@ export function createFamilyOAuthTokenRecoveryWrapper(provider: ConcreteFetchHan
         if (tokenPrepared.matched && !response.ok) {
           await rollbackConnectorClient(tokenPrepared, env);
         }
-        return response;
+        return finishPublicClientLifetimeMigration(tokenPrepared.request, response, env);
       } catch (error) {
         await rollbackConnectorClient(tokenPrepared, env);
         throw error;

@@ -117,3 +117,42 @@ export async function recordOAuthResourceFailure(request: Request, response: Res
   } catch { /* Do not log unstructured response bodies. */ }
   return response;
 }
+
+/**
+ * A successful provider refresh proves the existing client/grant binding.
+ * Remove a DCR expiry only for a still-present public client. This never
+ * writes grants or secrets. KV has no conditional put, so confidential clients
+ * are deliberately left untouched to avoid restoring a rotated credential.
+ */
+export async function finishPublicClientLifetimeMigration(request: Request, response: Response, env: Env) {
+  if (!response.ok || request.method !== "POST" || !["/oauth/token", "/token"].includes(new URL(request.url).pathname)
+    || !request.headers.get("content-type")?.toLowerCase().includes("application/x-www-form-urlencoded")) return response;
+  try {
+    const form = new URLSearchParams(await request.clone().text());
+    if (form.get("grant_type") !== "refresh_token") return response;
+    let clientId = form.get("client_id") || "";
+    const basic = /^Basic\s+([A-Za-z0-9+/=]+)$/i.exec(request.headers.get("authorization") || "");
+    if (basic) {
+      const decoded = atob(basic[1]);
+      const colon = decoded.indexOf(":");
+      if (colon < 1) return response;
+      clientId = decodeURIComponent(decoded.slice(0, colon).replace(/\+/g, " "));
+    }
+    if (!/^[A-Za-z0-9._~-]{8,256}$/.test(clientId)) return response;
+    const key = `client:${clientId}`;
+    const listed = await env.OAUTH_KV.list({ prefix: key, limit: 1 });
+    const entry = listed.keys.find(item => item.name === key);
+    if (!entry?.expiration || entry.expiration <= Math.floor(Date.now() / 1000) + 60) return response;
+    const current = await env.OAUTH_KV.getWithMetadata<{
+      clientId?: string; tokenEndpointAuthMethod?: string; clientSecret?: string;
+    }>(key, { type: "json" });
+    if (!current.value || current.value.clientId !== clientId
+      || current.value.tokenEndpointAuthMethod !== "none" || current.value.clientSecret) return response;
+    await env.OAUTH_KV.put(key, JSON.stringify(current.value),
+      current.metadata == null ? {} : { metadata: current.metadata });
+    console.info("OAUTH_PUBLIC_CLIENT_LIFETIME_MIGRATED");
+  } catch {
+    console.warn("OAUTH_PUBLIC_CLIENT_LIFETIME_MIGRATION_DEFERRED");
+  }
+  return response;
+}

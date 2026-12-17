@@ -40,3 +40,32 @@ console.log("OAuth refresh scope compatibility passed");
   await migrated.OAUTH_KV.put("grant:family:grant456", JSON.stringify({ ...grant, expiresAt: 1 }), { expiration: 1 });
   assert.equal(JSON.parse(writes[2].value).expiresAt, 1);
 }
+
+{
+  const { finishPublicClientLifetimeMigration } = await import("../src/v6/oauth-refresh-scope.ts");
+  const key = "client:public12345";
+  const client = { clientId: "public12345", tokenEndpointAuthMethod: "none" };
+  const writes: string[] = [];
+  let value: typeof client | null = client;
+  let expiration = Math.floor(Date.now() / 1000) + 3600;
+  const kv = {
+    async list() { return { keys: [{ name: key, expiration }] }; },
+    async getWithMetadata() { return { value, metadata: null }; },
+    async put(name: string) { writes.push(name); },
+  };
+  const testEnv = { OAUTH_KV: kv } as unknown as Env;
+  const request = () => new Request("https://example.com/oauth/token", {
+    method: "POST", body: new URLSearchParams({ grant_type: "refresh_token", client_id: "public12345" }),
+  });
+  await finishPublicClientLifetimeMigration(request(), new Response(null, { status: 400 }), testEnv);
+  assert.equal(writes.length, 0);
+  await finishPublicClientLifetimeMigration(request(), new Response(null, { status: 200 }), testEnv);
+  assert.deepEqual(writes, [key]);
+  value = null;
+  await finishPublicClientLifetimeMigration(request(), new Response(null, { status: 200 }), testEnv);
+  assert.equal(writes.length, 1);
+  value = client;
+  expiration = 1;
+  await finishPublicClientLifetimeMigration(request(), new Response(null, { status: 200 }), testEnv);
+  assert.equal(writes.length, 1);
+}
