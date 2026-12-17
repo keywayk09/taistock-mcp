@@ -1,0 +1,41 @@
+{
+  "canonical_storage": "keywayk09/tv-papertrader main/data",
+  "capture_errors": {},
+  "captured_at_utc": "2026-12-17T15:49:01.185048Z",
+  "datasets": {
+    "institutional": {
+      "endpoint": "https://www.tpex.org.tw/www/zh-tw/insti/dailyTrade?type=Daily&sect=EW&date=115%2F12%2F17&id=&response=json",
+      "file": "institutional.json",
+      "row_count": 887,
+      "sha256": "f0c736fa251974aad07597f3a947dd8591d0d95c63d81825003b566d515acce5",
+      "source_date": "2026-12-17"
+    },
+    "margin": {
+      "endpoint": "https://www.tpex.org.tw/www/zh-tw/margin/balance?date=115%2F12%2F17&id=&response=json",
+      "file": "margin.json",
+      "row_count": 931,
+      "sha256": "9b065bf67f1ca9995d6dfa417de92ac42b9181d2013eac6dce9040400aa8805f",
+      "source_date": "2026-12-17"
+    },
+    "sbl_balance": {
+      "endpoint": "https://www.tpex.org.tw/www/zh-tw/margin/sbl?date=2026%2F12%2F17&id=&response=json",
+      "file": "sbl_balance.json",
+      "row_count": 941,
+      "sha256": "e86f730ea7e56916573bf4a4d7d28821af26c040101a788f6e2465f59569570c",
+      "source_date": "2026-12-17"
+    },
+    "sbl_volume": {
+      "endpoint": "https://www.tpex.org.tw/www/zh-tw/margin/sbl?date=2026%2F12%2F17&id=&response=json",
+      "file": "sbl_volume.json",
+      "row_count": 941,
+      "sha256": "562f4565003cb2df1f2a5f38be7222f0f33e819a82b22037639ab9d71dbad7de",
+      "source_date": "2026-12-17"
+    }
+  },
+  "missing_datasets": [],
+  "schema": "TPEX_OFFICIAL_RELAY_V2",
+  "source_owner": "TPEx",
+  "status": "COMPLETE",
+  "trade_date": "2026-12-17",
+  "transport": "GitHub hosted runner exact-date official TPEx JSON API with legacy official fallback"
+}
