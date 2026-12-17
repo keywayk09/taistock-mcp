@@ -487,6 +487,8 @@ async function handleAuthorize(request: Request, env: Env) {
     const grantedScopes = oauthRequest.scope.filter((scope) => scope === FAMILY_SCOPE);
     try {
       const { redirectTo } = await env.OAUTH_PROVIDER.completeAuthorization({
+        // Each connection gets its own grant; explicit revocation remains available.
+        revokeExistingGrants: false,
         request: oauthRequest,
         userId: "family",
         metadata: { clientName },
