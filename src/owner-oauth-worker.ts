@@ -1,4 +1,4 @@
-import { normalizeRefreshScope, prepareGrantLifetimeMigration, recordOAuthTokenFailure, finishPublicClientLifetimeMigration } from "./v6/oauth-refresh-scope.ts";
+import { normalizeRefreshScope, recordOAuthTokenFailure } from "./v6/oauth-refresh-scope.ts";
 import { OAuthProvider } from "@cloudflare/workers-oauth-provider";
 
 /**
@@ -275,12 +275,12 @@ export default {
       target.pathname = TOKEN_ENDPOINT;
       const rewritten = new Request(target.toString(), request);
       if (!await ownerTokenTargetIsValid(rewritten, env)) return invalidOwnerTarget();
-      const response = await provider.fetch(await normalizeRefreshScope(rewritten, env), await prepareGrantLifetimeMigration(rewritten, env), ctx);
-      return finishPublicClientLifetimeMigration(rewritten, await recordOAuthTokenFailure(rewritten, response), env);
+      const response = await provider.fetch(await normalizeRefreshScope(rewritten, env), env, ctx);
+      return recordOAuthTokenFailure(rewritten, response);
     }
 
     if (!await ownerTokenTargetIsValid(request, env)) return invalidOwnerTarget();
-    const response = await provider.fetch(await normalizeRefreshScope(request, env), await prepareGrantLifetimeMigration(request, env), ctx);
-    return finishPublicClientLifetimeMigration(request, await recordOAuthTokenFailure(request, response), env);
+    const response = await provider.fetch(await normalizeRefreshScope(request, env), env, ctx);
+    return recordOAuthTokenFailure(request, response);
   },
 } satisfies ExportedHandler<OwnerOAuthWorkerEnv>;
