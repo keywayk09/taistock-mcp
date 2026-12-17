@@ -19,3 +19,24 @@ assert.equal(await normalize("owner:grant123:secret", "family:read mcp:tools"), 
 assert.equal(await normalize("owner:missing:secret", "mcp:tools"), "mcp:tools");
 assert.equal(await normalize("owner:grant123:secret", "mcp:tools unknown"), "mcp:tools unknown");
 console.log("OAuth refresh scope compatibility passed");
+
+// The binding only changes the provider's post-validation grant write.
+{
+  const writes: { key: string; value: string; options: unknown }[] = [];
+  const kv = { async put(key: string, value: string, options?: unknown) { writes.push({ key, value, options }); } };
+  const testEnv = { OAUTH_KV: kv } as unknown as Env;
+  const { prepareGrantLifetimeMigration } = await import("../src/v6/oauth-refresh-scope.ts");
+  const req = new Request("https://example.com/oauth/token", {
+    method: "POST", body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: "family:grant456:secret" }),
+  });
+  const migrated = await prepareGrantLifetimeMigration(req, testEnv);
+  const expiresAt = Math.floor(Date.now() / 1000) + 3600;
+  const grant = { userId: "family", scope: ["family:read"], expiresAt, clientId: "existing" };
+  await migrated.OAUTH_KV.put("grant:family:grant456", JSON.stringify(grant), { expiration: expiresAt });
+  assert.equal(JSON.parse(writes[0].value).expiresAt, undefined);
+  assert.equal((writes[0].options as KVNamespacePutOptions).expiration, undefined);
+  await migrated.OAUTH_KV.put("grant:owner:other", JSON.stringify(grant), { expiration: expiresAt });
+  assert.equal(JSON.parse(writes[1].value).expiresAt, expiresAt);
+  await migrated.OAUTH_KV.put("grant:family:grant456", JSON.stringify({ ...grant, expiresAt: 1 }), { expiration: 1 });
+  assert.equal(JSON.parse(writes[2].value).expiresAt, 1);
+}

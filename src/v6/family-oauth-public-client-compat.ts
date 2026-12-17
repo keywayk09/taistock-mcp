@@ -1,3 +1,4 @@
+import { recordOAuthResourceFailure } from "./oauth-refresh-scope.ts";
 type ConcreteFetchHandler = {
   fetch(request: Request, env: Env, ctx: ExecutionContext): Response | Promise<Response>;
 };
@@ -441,7 +442,7 @@ export function createFamilyOAuthPublicClientCompatWrapper(provider: ConcreteFet
       const authorizeNormalized = await normalizeAuthorizeRequest(request);
       const tokenNormalized = await normalizePublicTokenRequest(authorizeNormalized);
       const response = await provider.fetch(tokenNormalized, env, ctx);
-      return ownerAuthenticationChallenge(tokenNormalized, response);
+      return ownerAuthenticationChallenge(tokenNormalized, await recordOAuthResourceFailure(tokenNormalized, response));
     },
   };
 }
