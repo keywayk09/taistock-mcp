@@ -1,3 +1,4 @@
+import { readTaifex } from "./taifex-read";
 import { readFamilyStockMarketContext } from "./family-ohlc-read-bridge";
 import { readGitHubJson } from "./github-data-store";
 import { getTwMarketCrossSection } from "./market-data-cross-section";
@@ -579,7 +580,7 @@ async function handleLegacyRead(tool: string, env: Env, input: CompatInput) {
   }
 
   if (taifexReads.has(tool)) {
-    return retired(tool, "get_txf_review_contract/get_txf_signal/build_stock_txf_context", "舊TAIFEX raw facade已由目前TXF deterministic research plane取代；不以舊來源冒充現代正式資料。");
+    return out(await readTaifex(tool, input));
   }
 
   return retired(tool, "modern Diamond runtime", "legacy compatibility surface retained without unsafe historical persistence");
@@ -644,3 +645,4 @@ export async function tryHandleDiamondFixedFacadeCompatCall(request: Request, en
     }, request);
   }
 }
+
