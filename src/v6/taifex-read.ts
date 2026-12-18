@@ -92,6 +92,20 @@ async function nonInstitutionalRatio(code: string, date: string, rows: ReturnTyp
     net_percent_of_non_institutional_sides: long + short ? 100 * (long - short) / (long + short) : null,
     definition: "非三大法人部位估計，非交易所直接公布的散戶身分資料" };
 }
+function filterRows(rows: any[], args: Record<string, unknown>) {
+  const rawProduct = String(args.product ?? "").trim();
+  const aliases: Record<string,string> = { TXF: "TX", MXF: "MTX", "大台": "TX", "小台": "MTX", "微台": "TMF", "選擇權": "TXO" };
+  const product = aliases[rawProduct.toUpperCase()] ?? products[rawProduct] ?? rawProduct.toUpperCase();
+  const who = String(args.who ?? "all");
+  const investors: Record<string,string> = { foreign: "外資", trust: "投信", dealer: "自營商", "外資及陸資": "外資", "外資": "外資", "投信": "投信", "自營商": "自營商" };
+  const investor = investors[who];
+  if (who !== "all" && !investor) throw new Error("INVALID_INVESTOR");
+  const side = String(args.side ?? "all").toUpperCase();
+  if (!["ALL","CALL","PUT"].includes(side)) throw new Error("INVALID_OPTION_SIDE");
+  return rows.filter(r => (!product || r.product === product || r.product_name === rawProduct) &&
+    (!investor || r.investor === investor) &&
+    (side === "ALL" || r.option_side === (side === "CALL" ? "買權" : "賣權")));
+}
 export async function readTaifex(tool: string, args: Record<string, unknown> = {}) {
   const date = requestedDate(args);
   const futures = tool.includes("futures"), options = tool.includes("options");
@@ -138,7 +152,9 @@ export async function readTaifex(tool: string, args: Record<string, unknown> = {
   const errors: string[] = [];
   const ratios: Record<string,unknown> = {};
   if (!options && (futures || tool.includes("general"))) {
-    await Promise.all(["MTX","TMF"].map(async code => {
+    const requestedProduct = String(args.product ?? "").trim().toUpperCase();
+    const ratioCodes = requestedProduct ? (["MTX","MXF","小台","小型臺指期貨"].includes(requestedProduct) ? ["MTX"] : ["TMF","微台","微型臺指期貨"].includes(requestedProduct) ? ["TMF"] : []) : ["MTX","TMF"];
+    await Promise.all(ratioCodes.map(async code => {
       try { ratios[code] = await nonInstitutionalRatio(code, date, rows); }
       catch { ratios[code] = null; errors.push(code + "_MARKET_OI_UNAVAILABLE"); }
     }));
@@ -149,6 +165,6 @@ export async function readTaifex(tool: string, args: Record<string, unknown> = {
     catch { errors.push("PUT_CALL_RATIO_UNAVAILABLE"); }
   }
   return { ok: true, status: errors.length ? "PARTIAL" : "READY", date, sources: reports.map(r => r.source),
-    rows, non_institutional_ratios: ratios, put_call_ratio, partial_errors: errors,
+    rows: filterRows(rows, args), non_institutional_ratios: ratios, put_call_ratio, partial_errors: errors,
     previous_day_substitution: false, persistence: "NONE" };
 }
