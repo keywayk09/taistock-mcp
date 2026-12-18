@@ -1,3 +1,4 @@
+import { readTaifex } from "./taifex-read";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { McpAgent } from "agents/mcp";
 import { z } from "zod";
@@ -15,6 +16,7 @@ export const FAMILY_MCP_TOOL_NAMES = [
   "get_family_stock_market_context",
   "screen_family_swing_candidates",
   "get_family_market_chip_summary",
+  "get_family_taifex_positions",
   "analyze_family_stock",
   "compare_family_stocks",
   ...SHARED_CRYPTO_TOOL_NAMES,
@@ -43,6 +45,14 @@ export class FamilyMCP extends McpAgent<Env> {
   });
 
   async init() {
+    this.server.registerTool("get_family_taifex_positions", {
+      description: "期交所官方三大法人期貨及選擇權交易與未平倉、非三大法人部位估計及臺指選擇權Put/Call Ratio。僅唯讀，指定日期無資料時不以其他日期替代。",
+      inputSchema: { date: dateSchema.optional() },
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    }, async ({ date }) => {
+      try { return out(await readTaifex("get_taifex_institutional_general", { date })); }
+      catch (error) { return out({ ok: false, status: "SOURCE_UNAVAILABLE", error: error instanceof Error ? error.message : String(error) }); }
+    });
     this.server.registerTool("family_engine_status", {
       description: "確認Family Shared Read Plane、安全邊界、台股與幣圈共用讀取能力。家人與Owner共用市場/研究讀取能力，但Family永遠唯讀。",
       inputSchema: {},
@@ -192,3 +202,4 @@ export class FamilyMCP extends McpAgent<Env> {
     registerSharedCryptoMarketTools(this.server, this.env);
   }
 }
+
