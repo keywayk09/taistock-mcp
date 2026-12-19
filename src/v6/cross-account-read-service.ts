@@ -199,6 +199,54 @@ async function readStockCanonicalOhlc(env: Env, args: ReadOhlcArgs) {
   };
 }
 
+// Read only canonical TXF files. Continuous TXFR1 is explicitly identified and
+// never represented as a dated contract or approved formal research input.
+async function readTxfCanonicalOhlc(env: Env, args: AnyRecord) {
+  const timeframe = String(args.timeframe ?? "5m").toLowerCase();
+  const to = String(args.to ?? args.trade_date ?? new Date().toISOString().slice(0, 10));
+  const valid = (d: string) => /^\d{4}-\d{2}-\d{2}$/.test(d)
+    && Number.isFinite(Date.parse(d + "T00:00:00Z"))
+    && new Date(d + "T00:00:00Z").toISOString().slice(0, 10) === d;
+  const unavailable = (error: string) => ({ ok: false, blocked: true, status: "UNAVAILABLE",
+    data_status: "UNAVAILABLE", market: "futures", symbol: "TXF", timeframe, error });
+  if (!valid(to) || !["1d", "1m", "5m"].includes(timeframe)) return unavailable("INVALID_TXF_OHLC_REQUEST");
+  const lookback = Math.max(0, Math.min(20, Math.trunc(Number(args.lookback_days ?? 7) || 0)));
+  const from = String(args.from ?? subtractDays(to, timeframe === "1d" ? 280 : lookback));
+  if (!valid(from) || from > to) return unavailable("INVALID_TXF_OHLC_RANGE");
+  const days = (Date.parse(to) - Date.parse(from)) / 86400000;
+  if (days > (timeframe === "1d" ? 1825 : 19)) return unavailable("TXF_OHLC_RANGE_TOO_LARGE");
+  const paths = timeframe === "1d"
+    ? yearsBetween(from, to).map(year => "data/TXF/1d/" + year + "/TXF.csv")
+    : datesBetween(from, to, 21).map(date => "data/TXF/" + timeframe + "/" + date.replaceAll("-", "/") + "/TXF.csv");
+  const reads = await readCanonicalPaths(env, paths);
+  const good = reads.filter(item => item.exists && typeof item.value === "string" && item.sha);
+  const limit = Math.max(1, Math.min(2000, Math.trunc(Number(args.limit ?? 420) || 420)));
+  const rows = good.flatMap(item => parseCanonicalCsv(String(item.value))).filter(row => {
+    const date = rowDate(row), contract = String(row.contract_symbol ?? "");
+    const continuous = contract === "TXFR1" && row.verification === "EXTERNAL_CONTINUOUS_TXFR1"
+      && row.source_version === "txfr1-sql/sha256:173fe564ed1ff40622a9765f820ac3e77cdc8c08492b7078b6fda2f0da8ad01a"
+      && date >= "2023-01-03" && date <= "2026-11-30";
+    return date >= from && date <= to && row.symbol === "TXF" && row.timeframe === timeframe
+      && ["REGULAR", "AFTERHOURS"].includes(String(row.session))
+      && (/^TXF20\d{4}$/.test(contract) || continuous)
+      && ["open", "high", "low", "close", "volume"].every(k => finite(row[k]) !== null);
+  }).sort((a, b) => Number(a.ts_ms) - Number(b.ts_ms)).slice(-limit);
+  if (!rows.length) return unavailable(reads.some(item => item.error) ? "GITHUB_CANONICAL_READ_FAILED" : "DATA_NOT_FOUND");
+  const shas = good.map(item => String(item.sha));
+  return { ok: true, blocked: false, status: "READY", data_status: "OK", market: "futures",
+    symbol: "TXF", timeframe, mode: "research", source: "GITHUB_TXF_CANONICAL_READ",
+    resolved_date: rowDate(rows.at(-1) ?? {}), trade_date: rowDate(rows.at(-1) ?? {}),
+    dataset_id: "GITHUB_TXF_CANONICAL:" + timeframe, dataset_version: "github-canonical:" + shas.join(":"),
+    dataset_hash: shas.join(":"), dataset_complete_view: false, formal_research_eligible: false,
+    verification_level: "GITHUB_CANONICAL_PATH_SHA_BOUND",
+    quality: { gate: "PENDING_VERIFICATION", read_only: true,
+      continuous: rows.some(row => row.contract_symbol === "TXFR1") },
+    provenance: { repository: String((env as any)?.GITHUB_DATA_REPO ?? "keywayk09/tv-papertrader"),
+      branch: String((env as any)?.GITHUB_DATA_BRANCH ?? "main"),
+      files: good.map(item => ({ path: item.path, sha: item.sha })), transport: "GITHUB_CONTENTS_READ_ONLY" },
+    row_count: rows.length, returned: rows.length, rows };
+}
+
 function microToMs(value: unknown) {
   const n = finite(value);
   if (n === null) return null;
@@ -407,7 +455,7 @@ export function createCrossAccountReadService(env: Env) {
     readOhlc: (args?: AnyRecord) => readStockCanonicalOhlc(env, args ?? {}),
     readStockMarketContext: (args?: AnyRecord) => readStockMarketContextDirect(env, args ?? {}),
     readStockLive: (args?: AnyRecord) => readStockMarketContextDirect(env, args ?? {}),
-    readTxfOhlc: (_args?: AnyRecord) => unavailable("TXF_OHLC"),
+    readTxfOhlc: (args?: AnyRecord) => readTxfCanonicalOhlc(env, args ?? {}),
     getTxfOhlcStatus: (_args?: AnyRecord) => unavailable("TXF_STATUS"),
     readGlobalOhlc: (_args?: AnyRecord) => unavailable("GLOBAL_OHLC"),
     readGlobalFuturesOhlc: (_args?: AnyRecord) => unavailable("GLOBAL_FUTURES_OHLC"),
