@@ -223,9 +223,14 @@ async function readTxfCanonicalOhlc(env: Env, args: AnyRecord) {
   const limit = Math.max(1, Math.min(2000, Math.trunc(Number(args.limit ?? 420) || 420)));
   const rows = good.flatMap(item => parseCanonicalCsv(String(item.value))).filter(row => {
     const date = rowDate(row), contract = String(row.contract_symbol ?? "");
-    const continuous = contract === "TXFR1" && row.verification === "EXTERNAL_CONTINUOUS_TXFR1"
+    const legacyContinuous = row.verification === "EXTERNAL_CONTINUOUS_TXFR1"
       && row.source_version === "txfr1-sql/sha256:173fe564ed1ff40622a9765f820ac3e77cdc8c08492b7078b6fda2f0da8ad01a"
       && date >= "2023-01-03" && date <= "2026-11-30";
+    const researchContinuous = row.verification === "RESEARCH_CONTINUOUS"
+      && row.source === "jason43314-crypto/taiwan-futures-1min-ohlc"
+      && row.source_version === "e3595749421e9c080b96c054a9c5957cbaa2c7ea"
+      && date >= "2001-01-02" && date <= "2026-11-30";
+    const continuous = contract === "TXFR1" && (legacyContinuous || researchContinuous);
     return date >= from && date <= to && row.symbol === "TXF" && row.timeframe === timeframe
       && ["REGULAR", "AFTERHOURS"].includes(String(row.session))
       && (/^TXF20\d{4}$/.test(contract) || continuous)
