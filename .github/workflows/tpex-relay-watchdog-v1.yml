@@ -161,14 +161,113 @@ jobs:
           roc=urllib.parse.quote(f'{day.year-1911:03d}/{day.month:02d}/{day.day:02d}',safe='')
           ad=urllib.parse.quote(day.strftime('%Y/%m/%d'),safe='')
           urls={
-            'institutional':f'https://www.tpex.org.tw/www/zh-tw/insti/dailyTrade?type=Daily&sect=EW&date={ad}&response=json',
-            'margin':f'https://www.tpex.org.tw/www/zh-tw/margin/balance?date={ad}&response=json',
+            'institutional':f'https://www.tpex.org.tw/www/zh-tw/insti/dailyTrade?type=Daily&sect=EW&date={roc}&id=&response=json',
+            'institutional_ad':f'https://www.tpex.org.tw/www/zh-tw/insti/dailyTrade?type=Daily&sect=EW&date={ad}&response=json',
+            'margin':f'https://www.tpex.org.tw/www/zh-tw/margin/balance?date={roc}&id=&response=json',
+            'margin_ad':f'https://www.tpex.org.tw/www/zh-tw/margin/balance?date={ad}&response=json',
             'sbl':f'https://www.tpex.org.tw/www/zh-tw/margin/sbl?date={ad}&id=&response=json',
           }
           errors={k:v for k,v in (existing.get('capture_errors') or {}).items() if k in REQUIRED and k not in retained}
           def capture(keys,url,label):
             if all(k in retained for k in keys): return []
-            try: return exact_table(url,label,day)
+            try:
+              try:
+                return exact_table(url,label,day)
+              except Exception as exc:
+                alternate=urls.get(keys[0]+'_ad') if len(keys)==1 else None
+                if not alternate or not (isinstance(exc,OSError) or re.search(r'_redirected_to_errors:|_http_(429|5\d\d)(?:$|:)|_retry_exhausted
+          inst=capture(('institutional',),urls['institutional'],'TPEX_INSTI_WATCHDOG')
+          margin=capture(('margin',),urls['margin'],'TPEX_MARGIN_WATCHDOG')
+          sbl=capture(('sbl_balance','sbl_volume'),urls['sbl'],'TPEX_SBL_WATCHDOG')
+
+          datasets={
+            'institutional':[
+              {'Date':trade_date,'證券代號':clean(r[0]),'證券名稱':clean(r[1]),'外資及陸資買賣超股數':r[10],'投信買賣超股數':r[13],'自營商買賣超股數':r[22],'三大法人買賣超股數':r[23]}
+              for r in inst if len(r)>23 and clean(r[0])
+            ],
+            'margin':[
+              {'Date':trade_date,'證券代號':clean(r[0]),'證券名稱':clean(r[1]),'融資前日餘額':r[2],'融資今日餘額':r[6],'融券前日餘額':r[10],'融券今日餘額':r[14]}
+              for r in margin if len(r)>14 and clean(r[0])
+            ],
+            'sbl_balance':[
+              {'Date':trade_date,'SecuritiesCompanyCode':clean(r[0]),'CompanyName':clean(r[1]),'SecuritiesBorrowingBalancePreviousDay':r[8],'SecuritiesBorrowingSale':r[9],'SecuritiesBorrowingReturn':r[10],'SecuritiesBorrowingAdjustment':r[11],'SecuritiesBorrowingBalanceOfTheMarketDay':r[12],'AvailableVolumesForSBLShortSale':r[13]}
+              for r in sbl if len(r)>13 and clean(r[0])
+            ],
+            'sbl_volume':[
+              {'Date':trade_date,'SecuritiesCompanyCode':clean(r[0]),'CompanyName':clean(r[1]),'SBLVolume':number(r[9])/1000,'SBLAmount':None}
+              for r in sbl if len(r)>9 and clean(r[0])
+            ],
+          }
+
+          base.mkdir(parents=True,exist_ok=True)
+          now=dt.datetime.now(dt.timezone.utc).isoformat().replace('+00:00','Z')
+          manifest={'schema':'TPEX_OFFICIAL_RELAY_V2','trade_date':trade_date,'captured_at_utc':now,'source_owner':'TPEx','transport':'GitHub hosted runner exact-date watchdog','canonical_storage':'keywayk09/tv-papertrader main/data','datasets':dict(retained),'capture_errors':errors,'status':'PARTIAL','missing_datasets':[]}
+          endpoint={'institutional':urls['institutional'],'margin':urls['margin'],'sbl_balance':urls['sbl'],'sbl_volume':urls['sbl']}
+          for name,rows in datasets.items():
+            if name in retained: continue
+            if not rows:
+              errors.setdefault(name,'watchdog_normalization_empty')
+              continue
+            errors.pop(name,None)
+            payload=json.dumps(rows,ensure_ascii=False,separators=(',',':'),sort_keys=True)
+            digest=hashlib.sha256(payload.encode()).hexdigest(); filename=f'{name}.json'
+            (base/filename).write_text(payload+'\n',encoding='utf-8')
+            manifest['datasets'][name]={'source_date':trade_date,'row_count':len(rows),'sha256':digest,'endpoint':endpoint[name],'file':filename}
+          manifest['missing_datasets']=[k for k in REQUIRED if k not in manifest['datasets']]
+          manifest['status']='COMPLETE' if not manifest['missing_datasets'] else 'PARTIAL'
+          manifest_path.write_text(json.dumps(manifest,ensure_ascii=False,indent=2,sort_keys=True)+'\n',encoding='utf-8')
+
+          latest_path=ROOT/'latest.json'; latest_date=''
+          if latest_path.exists():
+            try: latest_date=str(json.loads(latest_path.read_text()).get('trade_date') or '')
+            except: pass
+          if manifest['datasets'] and (not latest_date or trade_date>=latest_date):
+            latest_path.write_text(json.dumps({'schema':'TPEX_OFFICIAL_RELAY_LATEST_V2','trade_date':trade_date,'updated_at_utc':now},indent=2,sort_keys=True)+'\n')
+          print(json.dumps({'status':manifest['status'],'trade_date':trade_date,'ready':sorted(manifest['datasets']),'missing':manifest['missing_datasets'],'capture_errors':errors},ensure_ascii=False))
+          PY
+      - name: Publish watchdog relay snapshot
+        if: github.event_name != 'pull_request'
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name 'tpex-relay-watchdog-bot'
+          git config user.email 'actions@users.noreply.github.com'
+          git fetch origin market-data-relay:refs/remotes/origin/market-data-relay || true
+          if git show-ref --verify --quiet refs/remotes/origin/market-data-relay; then
+            git checkout -B market-data-relay refs/remotes/origin/market-data-relay
+          else
+            git checkout --orphan market-data-relay
+            git rm -rf . || true
+          fi
+          mkdir -p data/market-data/tpex-relay
+          cp -a /tmp/tpex-watchdog/data/market-data/tpex-relay/. data/market-data/tpex-relay/
+          git add data/market-data/tpex-relay
+          if git diff --cached --quiet; then
+            echo 'Watchdog relay cache unchanged.'
+            exit 0
+          fi
+          git commit -m 'market-data: watchdog refresh exact-date TPEx relay'
+          git push origin HEAD:refs/heads/market-data-relay
+      - name: Enforce report-critical readiness after publication
+        if: github.event_name != 'pull_request'
+        env:
+          REQUESTED_TRADE_DATE: ${{ github.event.inputs.trade_date || '' }}
+        run: |
+          python3 - <<'PY'
+          import datetime as dt, json, os, pathlib
+          from zoneinfo import ZoneInfo
+          now=dt.datetime.now(ZoneInfo('Asia/Taipei'))
+          day=dt.date.fromisoformat(os.environ['REQUESTED_TRADE_DATE']) if os.environ.get('REQUESTED_TRADE_DATE') else now.date()-dt.timedelta(days=int(now.hour<17))
+          if not os.environ.get('REQUESTED_TRADE_DATE'):
+            while day.weekday()>=5: day-=dt.timedelta(days=1)
+          m=json.loads((pathlib.Path('/tmp/tpex-watchdog/data/market-data/tpex-relay')/day.isoformat()/'manifest.json').read_text())
+          if any(k not in m.get('datasets',{}) for k in ('institutional','margin')): raise SystemExit('REPORT_CRITICAL_RELAY_PENDING')
+          PY
+,str(exc))):
+                  raise
+                rows=exact_table(alternate,label+'_AD',day)
+                urls[keys[0]]=alternate
+                return rows
             except Exception as exc:
               for key in keys:
                 if key not in retained: errors[key]=f'{type(exc).__name__}: {exc}'[:300]
