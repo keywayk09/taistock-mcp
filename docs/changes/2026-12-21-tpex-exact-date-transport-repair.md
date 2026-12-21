@@ -69,3 +69,5 @@
 - 量化電腦：Tailscale Not connected，VM 未 enroll，需用戶核准加入，未自行嘗試；其他主線已繼續。
 - 排程：12/22 23:40 與 2027-01-01 09:00 皆 enabled，未修改。
 - 本機完成 vs 待發布：TXF 世代/查詢本機完成，GitHub 正式發布（種子上傳/分支合併/workflow 安裝/首次同步/三方驗收）待 Actions 恢復；個股全量世代待 canonical materialize 或 Actions。禁止觸發 Actions、US$0 維持。
+
+- 2026-12-21 23:xx OHLC 個股母版 405,031 筆已取得驗證並建本機全量 Parquet 世代（至 2026-12-17），GitHub 發布待 Actions 額度恢復；鑽石主線不變，12/22 23:40 驗收保留。
