@@ -162,13 +162,24 @@ jobs:
           ad=urllib.parse.quote(day.strftime('%Y/%m/%d'),safe='')
           urls={
             'institutional':f'https://www.tpex.org.tw/www/zh-tw/insti/dailyTrade?type=Daily&sect=EW&date={roc}&id=&response=json',
+            'institutional_ad':f'https://www.tpex.org.tw/www/zh-tw/insti/dailyTrade?type=Daily&sect=EW&date={ad}&response=json',
             'margin':f'https://www.tpex.org.tw/www/zh-tw/margin/balance?date={roc}&id=&response=json',
+            'margin_ad':f'https://www.tpex.org.tw/www/zh-tw/margin/balance?date={ad}&response=json',
             'sbl':f'https://www.tpex.org.tw/www/zh-tw/margin/sbl?date={ad}&id=&response=json',
           }
           errors={k:v for k,v in (existing.get('capture_errors') or {}).items() if k in REQUIRED and k not in retained}
           def capture(keys,url,label):
             if all(k in retained for k in keys): return []
-            try: return exact_table(url,label,day)
+            try:
+              try:
+                return exact_table(url,label,day)
+              except Exception as exc:
+                alternate=urls.get(keys[0]+'_ad') if len(keys)==1 else None
+                if not alternate or not (isinstance(exc,OSError) or re.search(r'_redirected_to_errors:|_http_(429|5\d\d)(?:$|:)|_retry_exhausted$',str(exc))):
+                  raise
+                rows=exact_table(alternate,label+'_AD',day)
+                urls[keys[0]]=alternate
+                return rows
             except Exception as exc:
               for key in keys:
                 if key not in retained: errors[key]=f'{type(exc).__name__}: {exc}'[:300]

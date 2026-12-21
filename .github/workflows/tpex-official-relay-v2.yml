@@ -125,9 +125,11 @@ jobs:
               ad = urllib.parse.quote(day.strftime('%Y/%m/%d'), safe='')
               return {
                   'institutional': f'https://www.tpex.org.tw/www/zh-tw/insti/dailyTrade?type=Daily&sect=EW&date={roc}&id=&response=json',
+                  'institutional_ad': f'https://www.tpex.org.tw/www/zh-tw/insti/dailyTrade?type=Daily&sect=EW&date={ad}&response=json',
                   'institutional_openapi': 'https://www.tpex.org.tw/openapi/v1/tpex_3insti_daily_trading',
                   'institutional_legacy': f'https://www.tpex.org.tw/web/stock/3insti/daily_trade/3itrade_hedge_result.php?l=zh-tw&o=json&se=EW&t=D&d={roc}&s=0,asc',
                   'margin': f'https://www.tpex.org.tw/www/zh-tw/margin/balance?date={roc}&id=&response=json',
+                  'margin_ad': f'https://www.tpex.org.tw/www/zh-tw/margin/balance?date={ad}&response=json',
                   'margin_openapi': 'https://www.tpex.org.tw/openapi/v1/tpex_mainboard_margin_balance',
                   'margin_legacy': f'https://www.tpex.org.tw/web/stock/margin_trading/margin_balance/margin_bal_result.php?l=zh-tw&o=json&d={roc}&s=0,asc',
                   'sbl': f'https://www.tpex.org.tw/www/zh-tw/margin/sbl?date={ad}&id=&response=json',
@@ -179,6 +181,15 @@ jobs:
               if not rows:
                   raise RuntimeError(f'{label}_exact_date_empty')
               return rows
+
+          def capture_modern(primary, alternate, day, label):
+              try:
+                  body = fetch_json(primary, label)
+              except (OSError, RuntimeError) as exc:
+                  if not isinstance(exc, OSError) and not re.search(r'_redirected_to_errors:|_http_(429|5\d\d)(?:$|:)', str(exc)):
+                      raise
+                  return exact_table(fetch_json(alternate, label + '_AD'), day, label + '_AD'), alternate
+              return exact_table(body, day, label), primary
 
           def modern_then_legacy_rows(modern_url, modern_label, legacy_url, legacy_label, day):
               try:
@@ -365,7 +376,7 @@ jobs:
                   try:
                       endpoint = urls['institutional']
                       try:
-                          inst = exact_table(fetch_json(endpoint, 'TPEX_INSTI_MODERN'), day, 'TPEX_INSTI_MODERN')
+                          inst, endpoint = capture_modern(endpoint, urls['institutional_ad'], day, 'TPEX_INSTI_MODERN')
                           rows = [{
                               'Date': trade_date,
                               '證券代號': clean(row[0]),
@@ -394,7 +405,7 @@ jobs:
                   try:
                       endpoint = urls['margin']
                       try:
-                          margin = exact_table(fetch_json(endpoint, 'TPEX_MARGIN_MODERN'), day, 'TPEX_MARGIN_MODERN')
+                          margin, endpoint = capture_modern(endpoint, urls['margin_ad'], day, 'TPEX_MARGIN_MODERN')
                           rows = [{
                               'Date': trade_date,
                               '證券代號': clean(row[0]),
