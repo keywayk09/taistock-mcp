@@ -71,3 +71,9 @@
 - 本機完成 vs 待發布：TXF 世代/查詢本機完成，GitHub 正式發布（種子上傳/分支合併/workflow 安裝/首次同步/三方驗收）待 Actions 恢復；個股全量世代待 canonical materialize 或 Actions。禁止觸發 Actions、US$0 維持。
 
 - 2026-12-21 23:xx OHLC 個股母版 405,031 筆已取得驗證並建本機全量 Parquet 世代（至 2026-12-17），GitHub 發布待 Actions 額度恢復；鑽石主線不變，12/22 23:40 驗收保留。
+
+## 2026-12-22 00:0x Asia/Taipei OHLC 增量銜接同步（鑽石唯讀相容）
+
+- OHLC 個股日K v2 本機世代 405,539 筆至 2026-12-18（DAY_VERIFIED 增量 508 筆接入；12/21 507 筆 PARTIAL 未接入）；母版 vs canonical 重疊 167,555 列逐列對帳零差異。TXF 世代鎖定不重做。
+- 個股分鐘 2026-12-18 首段（1m 94,619／5m 25,123 列）本機 Parquet+ZSTD 建成；其餘月份待 bulk materialize／Actions 恢復。
+- DuckDB 唯讀查詢對新世代實測通過；鑽石/GPT/家人三方實際驗收保留正式發布後。12/22 23:40 自主日報驗收排程保留；US$0、未觸發 Actions。
