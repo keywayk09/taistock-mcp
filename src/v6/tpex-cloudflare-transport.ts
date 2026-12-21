@@ -347,10 +347,12 @@ export async function getTpexJson(url: string, label: string) {
 }
 
 function officialModernUrl(dataset: "institutional" | "margin", tradeDate: string) {
-  const date = encodeURIComponent(rocDate(tradeDate));
+  // Current official web query uses Gregorian slash dates and omits the
+  // optional security filter for the full market. Legacy PHP keeps ROC dates.
+  const date = encodeURIComponent(adSlashDate(tradeDate));
   return dataset === "institutional"
-    ? "https://www.tpex.org.tw/www/zh-tw/insti/dailyTrade?type=Daily&sect=EW&date=" + date + "&id=&response=json"
-    : "https://www.tpex.org.tw/www/zh-tw/margin/balance?date=" + date + "&id=&response=json";
+    ? "https://www.tpex.org.tw/www/zh-tw/insti/dailyTrade?type=Daily&sect=EW&date=" + date + "&response=json"
+    : "https://www.tpex.org.tw/www/zh-tw/margin/balance?date=" + date + "&response=json";
 }
 
 function normalizedOfficialModernRows(dataset: "institutional" | "margin", rows: any[][], tradeDate: string) {
