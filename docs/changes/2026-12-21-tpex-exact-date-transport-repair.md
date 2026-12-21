@@ -85,3 +85,10 @@
   - `ohlc-stock-1d-parquet-v2-20261221`：`parquet-stock-1d-v2-local.tar.gz`，36,730,573 bytes，sha256 `8e8c138a…ab42`，附鎖定 manifest json。
   - `ohlc-stock-minute-parquet-v1-20261221`：2,641,114 bytes，sha256 `abc0f787…f590`。
 - VM 外副本完成，持久保存風險解除；本機世代 ≠ GitHub 正式發布，正式發布／分支合併／首次自主同步／三方唯讀驗收仍待 2027-01-01 09:00 Actions 額度恢復後依斷點執行。維持 OHLC 07.6／TXF、鑽石 R12、US$0，暖機旗標維持 0。
+
+## 同步段（2026-12-22 01:xx Asia/Taipei，OHLC 分鐘/額度/指標接線）
+
+- OHLC 分鐘世代 v2 本機建成：完整月 5m 2026-03/04/05＋1m 2026-04/05 合計 479,889 列/4,181 檔 missing 0，另 2026-12-18 partial 沿用 v1；tarball sha256 `640caaed…c50`＋SHA256SUMS 待 VM 外上傳；缺口 1m 2026-05-11/12/13、2026-12-15 未偽造，06–12 月待 Actions 重置 bulk。暖機旗標 0、本機世代≠正式發布。
+- 額度：GitHub Free 2,000 分鐘用滿、$0 budgets blocked 約 2027-01-01 重置，禁觸發 Actions；Cloudflare 用量 403 讀不到不保證；Fugle 無用量端點。Health 12/21 DONE/PARTIAL（6588 error）、佇列 pending 119,357/retry 222/isolated 26 夜間零推進、12/15 入列無證據（enqueued 僅 2，v1 manifest 措辭已 errata 更正）。
+- 指標/查詢：5m 指標 20 欄就緒（非空率與暖機差如 OHLC 附錄102），1m 無指標為正式設計；DuckDB 唯讀查詢對分鐘 v2＋個股日K v2＋TXF 實測通過，鑽石/GPT/家人三方實際驗收保留正式發布後。增量 checkpoint 演練中斷續跑/UNCHANGED/CONFLICT 通過。
+- 鑽石主線不變：18:00 日報/23:40 驗收排程 enabled 未修改；US$0、未觸發 Actions、歷史不刪減。
