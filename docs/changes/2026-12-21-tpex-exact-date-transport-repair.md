@@ -59,3 +59,13 @@
 - Billing/Plans/Payment 頁無 payment failure/past due/restriction 橫幅、無欠款、無已存付款方式。
 - 結論：Runner 拒絕為免費額度耗盡＋$0 budget 阻擋，非付款異常；US$0 限制實際生效。禁止提高付費上限/升級/新增付費服務/反覆觸發 Actions；額度恢復後沿用既有自主排程及斷點接續主線。
 - Repo Actions 分鐘：taistock-mcp 2,396、tv-papertrader 1,959；gross metered tv-papertrader $18.28、taistock-mcp $14.35、ai-toolbox $0.17、claude-fable5 $0.07。Workflow 層級排行頁面未顯示。
+
+## 2026-12-21 23:01 台北 本機主線集中完成（Actions 額度耗盡期間）
+
+- 盤點：OHLC main `8bc3896`、工程分支 `d586b273`、附錄102 blob `0a803a6`；鑽石 main `47c6489`、接力 blob `5a81e4b`。本機 `ohlc-takeover/repo` 非 git clone（無 data canonical），系統 Python 無 duckdb/polars/pyarrow，venv 有 DuckDB 2.0.1 / Polars 2.2.0。
+- Cloudflare：Worker health 12/21 phase DONE 16:45 台北，TXF raw done（1m 1,138 / 5m 228 / 1D 1，TXF202701）、indicators done，discovery enqueued 2、queue pending 119,357 / retry 222 / isolated 26、account_sample OBSERVED、day-verified 未授權 401；6588 deferred PARTIAL。Cloudflare billing/額度 connector 403 讀不到，不作保證；Analytics 當日 requests 155。
+- TXF 本機世代驗證：種子 sha256 `44db233745aaca2121909a193e4c318a4a898cfd630a00e5163cff11ae1ab02c`，53 Parquet ZSTD manifest 0 mismatch，1m 3,871,099 / 5m 772,555 / 1D 6,389（2001-01-02–2026-12-18），重複 0，指標非空率近 100%、暖機旗標 0；checkpoint 演練 ADOPTED→UNCHANGED hash 不變；12/21 未入世代，待 DAY_VERIFIED。查詢範例 `hidden_files/txf-readonly-query-examples-20261221.md`。注意：`research-indicator-rows.mjs` 本機舊版不支援 txf1d，正式 repo 需核對版本一致。
+- 個股：canonical 只在 GitHub（1d 2026 年 511 檔；1m 157 天 / 5m 179 天至 12/18，缺口 12/15 等誠實記錄）；母版 405,031 歷史全量與 canonical 現行範圍不相等；本機僅樣本世代 464 筆 2 檔 SAMPLE，指標抽查 100%，全量世代待 sparse checkout 或 Actions 發布。查詢範例 `hidden_files/stock-readonly-query-examples-20261221.md`。
+- 量化電腦：Tailscale Not connected，VM 未 enroll，需用戶核准加入，未自行嘗試；其他主線已繼續。
+- 排程：12/22 23:40 與 2027-01-01 09:00 皆 enabled，未修改。
+- 本機完成 vs 待發布：TXF 世代/查詢本機完成，GitHub 正式發布（種子上傳/分支合併/workflow 安裝/首次同步/三方驗收）待 Actions 恢復；個股全量世代待 canonical materialize 或 Actions。禁止觸發 Actions、US$0 維持。
