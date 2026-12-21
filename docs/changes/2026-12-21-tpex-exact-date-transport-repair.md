@@ -92,3 +92,13 @@
 - 額度：GitHub Free 2,000 分鐘用滿、$0 budgets blocked 約 2027-01-01 重置，禁觸發 Actions；Cloudflare 用量 403 讀不到不保證；Fugle 無用量端點。Health 12/21 DONE/PARTIAL（6588 error）、佇列 pending 119,357/retry 222/isolated 26 夜間零推進、12/15 入列無證據（enqueued 僅 2，v1 manifest 措辭已 errata 更正）。
 - 指標/查詢：5m 指標 20 欄就緒（非空率與暖機差如 OHLC 附錄102），1m 無指標為正式設計；DuckDB 唯讀查詢對分鐘 v2＋個股日K v2＋TXF 實測通過，鑽石/GPT/家人三方實際驗收保留正式發布後。增量 checkpoint 演練中斷續跑/UNCHANGED/CONFLICT 通過。
 - 鑽石主線不變：18:00 日報/23:40 驗收排程 enabled 未修改；US$0、未觸發 Actions、歷史不刪減。
+
+## 同步段（2026-12-22 02:1x Asia/Taipei，OHLC 6–7月整包批量＋本輪七項）
+
+- (1) 個股分鐘 2026-06/07 逐檔抓取停止，改整包批量路徑（用戶明示：一個大資料夾一次允許、不要逐檔卡；絕不逐檔 get_file_contents）。斷點保存：計劃 12,171 檔（5m 06月1,875/07月5,832、1m 06月1,999/07月2,465）；本機已取得 2,669 檔（5m 06月1,831/1,875 缺44、約95,594列；1m 06月838/1,999 缺1,161、約186,666列、至06-12部分；07月兩 tf 皆0），checkpoint fetched 2,600/requests 3,233/failed 584、cap 6,000 未達、stop_reason null，原始檔保留不重抓（`stock-minute-bulk-20261222/raw/`＋`fetch-checkpoint-20260607.json`＋`BULK-CHECKPOINT-20261222.md`）。既有 private Release 僅 TXF 種子/個股日K v2/分鐘 v1（2026-12-18段），不含6–7月分鐘；本機 gh5m 快取214檔（2026-07-13..31、每日5–20檔子集、格式不同）不能補 canonical 全量。合法批量路徑＝主代理瀏覽器登入下載 tv-papertrader 預設分支整包 archive（`https://github.com/keywayk09/tv-papertrader/archive/refs/heads/main.zip`，或 Code→Download ZIP），解包後取 `data/OHLC/tw/{1m,5m}/2026/{06,07}/`，與本機已取得檔對帳後只補缺口9,502檔；整包含全量分鐘（5m約180天/1m約158天至12月、後段約508檔/日），預估壓縮約0.3–0.8GB（依本機檔均量與 gzip 比推估，未實測）、解包數GB，本機可用空間約147GB。無整包前不逐檔續抓。
+- (2) V61 一次性控制器硬編 2026-08-13、45分鐘覆蓋失敗 exit1、無 schedule、最新執行日誌讀不到未證實，不建議再 dispatch；另 repo env 有 token-like 片段，建議 Owner 輪替（未讀值）。
+- (3) Cloudflare GraphQL 用量已取得、403 未重現；12/21 DO rowsWritten 11.9%、KV write 16.6%、其餘 <4%，遠低免費額度。
+- (4) Fugle 額度未知；Worker 側 120/24h pace 計量、本機 helper 無計量；停非必要外部回補，不停本機運算。
+- (5) 佇列零推進證實為 pace cap 設計（written 6,064＋預留4,000>10,000，next_at 台北12/22 08:00）；08:00 slice 符合每日優先規範（閘門 wait）；raw kind 預測修正 patch 本機保存待部署。
+- (6) 162列可合法因果補算；修正段972列 LOCAL_CORRECTION_ONLY 已產出，未覆寫原世代。
+- (7) 排程四項 enabled 未修改；US$0；未觸發 Actions；未新增金鑰/架構；歷史不刪減。
