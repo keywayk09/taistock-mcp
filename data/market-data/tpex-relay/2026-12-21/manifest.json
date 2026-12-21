@@ -1,0 +1,41 @@
+{
+  "canonical_storage": "keywayk09/tv-papertrader main/data",
+  "capture_errors": {},
+  "captured_at_utc": "2026-12-21T13:19:17.343795Z",
+  "datasets": {
+    "institutional": {
+      "endpoint": "https://www.tpex.org.tw/www/zh-tw/insti/dailyTrade?type=Daily&sect=EW&date=2026%2F12%2F21&response=json",
+      "file": "institutional.json",
+      "row_count": 891,
+      "sha256": "4b9e9645e75a9e71b00199a3faaa83572dae17dd548108c7ff476ee32f463320",
+      "source_date": "2026-12-21"
+    },
+    "margin": {
+      "endpoint": "https://www.tpex.org.tw/www/zh-tw/margin/balance?date=115%2F12%2F21&id=&response=json",
+      "file": "margin.json",
+      "row_count": 930,
+      "sha256": "ac392730d897024636f4e2aa141bf6b1f39d5089cc0477824f74e69ef874e64d",
+      "source_date": "2026-12-21"
+    },
+    "sbl_balance": {
+      "endpoint": "https://www.tpex.org.tw/web/stock/margin_trading/margin_sbl/margin_sbl_result.php?l=zh-tw&o=data",
+      "file": "sbl_balance.json",
+      "row_count": 940,
+      "sha256": "4b54c010c434dfa2828549ee4f442e875bbeece8d348984341752c2218a8d3fa",
+      "source_date": "2026-12-21"
+    },
+    "sbl_volume": {
+      "endpoint": "https://www.tpex.org.tw/web/stock/aftertrading/short/shtsell_result.php?l=zh-tw&o=data",
+      "file": "sbl_volume.json",
+      "row_count": 1018,
+      "sha256": "09910254879ea8d92045f4e60cc6959a3d16a02c5322e42e576004b143c2e5b3",
+      "source_date": "2026-12-21"
+    }
+  },
+  "missing_datasets": [],
+  "schema": "TPEX_OFFICIAL_RELAY_V2",
+  "source_owner": "TPEx",
+  "status": "COMPLETE",
+  "trade_date": "2026-12-21",
+  "transport": "GitHub hosted runner exact-date official TPEx JSON API with legacy official fallback"
+}
