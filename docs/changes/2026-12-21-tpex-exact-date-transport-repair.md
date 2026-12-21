@@ -21,3 +21,10 @@
 - Owner/GPT authorized-channel install (minimum steps): copy the two prepared originals to the same `.github/workflows/` paths on a branch from current main, verify sha256 above and diff scope, open PR, keep required CI/security/merge conditions, merge through the formal channel, then read back main cron `*/30`, ci paths/concurrency/timeout, and that Relay/daily report/deploy recovery workflows are unchanged. Daily market/report/Relay priority and US$0 maintained.
 - Acceptance schedule confirmed: `diamond-daily-report-1222-acceptance`, 2026-12-22 23:40 Asia/Taipei, enabled, covering 12/22 manifest/exact-date, autonomous complete TXT, fallback evidence, and throttle install state (diamond and OHLC separately).
 - Closeout gate: diamond daily-report project closes only after throttle install readback AND 12/22 autonomous TXT/data acceptance pass. Tonight is not closure.
+
+## 2026-12-21 節流安裝合併（21:54 後）
+
+- GPT 透過既有 GitHub 連線將 Watchdog 節流寫入分支 `chore/actions-throttle-20261221`（commit `626f441`，唯一差異 cron `*/5`→`*/30`）。
+- ci.yml 節流原檔逐字保存至 `docs/actions-throttle/ci.yml`（commit `634ba98`，blob `c788eb4920d1001d0b78b53f22b261f453c632db`，SHA-256 `98866f8c0186d7838283b8184781b924c1711c00150cca07b0654bd9e126d189`），供 GPT 直接安裝至 `.github/workflows/ci.yml`；ci.yml 本身尚未安裝，不得宣稱已安裝。
+- PR #292 合併為 main `8eab176`；main 讀回 Watchdog cron `*/30`、docs ci.yml blob 一致。PR 檢查：single-writer success、family gates skipped、type-check failure（38s，run 50816073296；本 PR 僅 cron＋docs、未觸 src/tests/scripts/package，失敗原因 annotation 我方讀不到，待 GPT 查核；合併未被必要條件擋下）。
+- 12/22 23:40 自主日報驗收排程保留。鑽石日報結案待 ci.yml 安裝讀回＋12/22 驗收通過。US$0，spending limit 仍未驗證。
