@@ -59,7 +59,7 @@ assert.match(note, /0d7a4c8d-0ccf-4d89-9cd4-ab28fab70c5c/);
 assert.match(note, /79c49e81-b582-43ee-883e-0d0e0b6c3d39/);
 assert.match(note, /Production mutation in this design\/test phase: `NONE`/);
 
-assert.match(watchdog, /cron:\s*['"]\*\/5 \* \* \* \*['"]/);
+assert.match(watchdog, /cron:\s*['"]\*\/30 \* \* \* \*['"]/);
 assert.match(watchdog, /reason='production_source_stale'/);
 assert.match(watchdog, /gh workflow run deploy-cloudflare-production\.yml --ref main/);
 
