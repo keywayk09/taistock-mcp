@@ -5,7 +5,29 @@ on:
     branches:
       - research/trai-foundation-v1
       - main
+    paths:
+      - 'src/**'
+      - 'tests/**'
+      - 'scripts/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'tsconfig.json'
+      - 'wrangler.jsonc'
+      - '.github/workflows/ci.yml'
   pull_request:
+    paths:
+      - 'src/**'
+      - 'tests/**'
+      - 'scripts/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'tsconfig.json'
+      - 'wrangler.jsonc'
+      - '.github/workflows/ci.yml'
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -13,6 +35,7 @@ permissions:
 jobs:
   type-check:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -26,6 +49,7 @@ jobs:
   family-v3-cloudflare-startup-gate:
     if: github.event_name == 'pull_request' && github.head_ref == 'feature/family-shared-read-intelligence-v3-20260822'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     env:
       GATE_WORKER_NAME: taistock-mcp-family-v3-gate
     steps:
@@ -35,35 +59,35 @@ jobs:
           node-version: 22
       - run: npm install
       - name: Dependency graph
-        run: npm ls agents @modelcontextprotocol/sdk zod @cloudflare/codemode @cloudflare/workers-oauth-provider wrangler || true
+        run: npm ls --depth=0 --omit=dev agents @modelcontextprotocol/sdk || true
 
       - name: Resolve existing OAuth KV without mutation
         id: oauth_kv
+        shell: bash
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        shell: bash
         run: |
           set -euo pipefail
           test -n "${CLOUDFLARE_API_TOKEN:-}"
           test -n "${CLOUDFLARE_ACCOUNT_ID:-}"
           endpoint="https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/storage/kv/namespaces"
-          curl -fsS "${endpoint}?per_page=1000" -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" -H 'Content-Type: application/json' > /tmp/oauth-kv-list.json
+          curl -fsS "${endpoint}?per_page=1000" -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" -o /tmp/oauth-kv-list.json
           python - <<'PY' >> "$GITHUB_OUTPUT"
           import json
           from pathlib import Path
-          body=json.loads(Path('/tmp/oauth-kv-list.json').read_text())
+          body=json.load(open('/tmp/oauth-kv-list.json'))
           rows=body.get('result') or []
-          matches=[x for x in rows if x.get('title')=='taistock-mcp-OAUTH_KV']
+          matches=[x for x in rows if x.get('title') == 'taistock-mcp-OAUTH_KV']
           if not body.get('success') or len(matches) != 1:
-              raise SystemExit('existing_oauth_kv_resolution_failed')
+              raise SystemExit(f"OAuth KV lookup failed success={body.get('success')} matches={len(matches)}")
           kv_id=str(matches[0].get('id') or '')
           if len(kv_id) != 32:
-              raise SystemExit('invalid_existing_oauth_kv_id')
+              raise SystemExit('OAuth KV namespace id is malformed')
           print(f'id={kv_id}')
           PY
 
-      - name: Build isolated gate config
+      - name: Build isolated Family v3 gate config
         env:
           OAUTH_KV_ID: ${{ steps.oauth_kv.outputs.id }}
         shell: bash
@@ -78,16 +102,16 @@ jobs:
             "name": "{worker}",
             "main": "src/index-v6.ts",
             "compatibility_date": "2025-03-10",
-            "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
-            "vars": {{"RESEARCH_MAX_SYMBOLS":"40","RESEARCH_MAX_ONE_MINUTE":"8","GITHUB_DATA_REPO":"keywayk09/tv-papertrader","GITHUB_DATA_BRANCH":"main"}},
+            "compatibility_flags": ["nodejs_compat"],
+            "vars": {{"RESEARCH_MODE":"readonly","RESEARCH_MAX_SYMBOLS":"4500","ENABLE_LEGACY_TOOLS":"false","FAMILY_V3_CLOUDFLARE_STARTUP_GATE":"enabled"}},
             "kv_namespaces": [{{"binding":"OAUTH_KV","id":"{kv}"}}],
             "exports": {{"MyMCP":{{"type":"durable-object","storage":"sqlite"}},"FamilyMCP":{{"type":"durable-object","storage":"sqlite"}}}},
-            "durable_objects": {{"bindings":[{{"class_name":"MyMCP","name":"MCP_OBJECT"}},{{"class_name":"FamilyMCP","name":"FAMILY_MCP_OBJECT"}}]}},
+            "durable_objects": {{"bindings":[{{"name":"MCP_OBJECT","class_name":"MyMCP"}},{{"name":"FAMILY_MCP_OBJECT","class_name":"FamilyMCP"}}]}},
             "observability": {{"enabled":false}}
           }}\n''')
           PY
 
-      - name: Real Cloudflare upload and startup validation
+      - name: Real Cloudflare upload startup gate
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -111,6 +135,7 @@ jobs:
   family-lkg-cloudflare-startup-control:
     if: github.event_name == 'pull_request' && github.head_ref == 'feature/family-shared-read-intelligence-v3-20260822'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     env:
       GATE_WORKER_NAME: taistock-mcp-family-lkg-gate
       LKG_SHA: fe152fc160e65e3972999fd70035626e573e7d57
@@ -122,33 +147,33 @@ jobs:
         with:
           node-version: 22
       - run: npm install
-      - name: LKG dependency graph with current npm resolution
-        run: npm ls agents @modelcontextprotocol/sdk zod @cloudflare/codemode @cloudflare/workers-oauth-provider wrangler || true
+      - name: LKG dependency graph
+        run: npm ls --depth=0 --omit=dev agents @modelcontextprotocol/sdk || true
 
       - name: Resolve existing OAuth KV without mutation
         id: oauth_kv
+        shell: bash
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        shell: bash
         run: |
           set -euo pipefail
           endpoint="https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/storage/kv/namespaces"
-          curl -fsS "${endpoint}?per_page=1000" -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" -H 'Content-Type: application/json' > /tmp/oauth-kv-list.json
+          curl -fsS "${endpoint}?per_page=1000" -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" -o /tmp/oauth-kv-list.json
           python - <<'PY' >> "$GITHUB_OUTPUT"
           import json
           from pathlib import Path
-          body=json.loads(Path('/tmp/oauth-kv-list.json').read_text())
-          matches=[x for x in (body.get('result') or []) if x.get('title')=='taistock-mcp-OAUTH_KV']
+          body=json.load(open('/tmp/oauth-kv-list.json'))
+          matches=[x for x in (body.get('result') or []) if x.get('title') == 'taistock-mcp-OAUTH_KV']
           if not body.get('success') or len(matches) != 1:
-              raise SystemExit('existing_oauth_kv_resolution_failed')
+              raise SystemExit(f"OAuth KV lookup failed success={body.get('success')} matches={len(matches)}")
           kv_id=str(matches[0].get('id') or '')
           if len(kv_id) != 32:
-              raise SystemExit('invalid_existing_oauth_kv_id')
+              raise SystemExit('OAuth KV namespace id is malformed')
           print(f'id={kv_id}')
           PY
 
-      - name: Build isolated LKG control config
+      - name: Build isolated Family LKG control config
         env:
           OAUTH_KV_ID: ${{ steps.oauth_kv.outputs.id }}
         shell: bash
@@ -163,11 +188,11 @@ jobs:
             "name": "{worker}",
             "main": "src/index-v6.ts",
             "compatibility_date": "2025-03-10",
-            "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
-            "vars": {{"RESEARCH_MAX_SYMBOLS":"40","RESEARCH_MAX_ONE_MINUTE":"8","GITHUB_DATA_REPO":"keywayk09/tv-papertrader","GITHUB_DATA_BRANCH":"main"}},
+            "compatibility_flags": ["nodejs_compat"],
+            "vars": {{"RESEARCH_MODE":"readonly","RESEARCH_MAX_SYMBOLS":"4500","ENABLE_LEGACY_TOOLS":"false","FAMILY_V3_CLOUDFLARE_STARTUP_GATE":"enabled"}},
             "kv_namespaces": [{{"binding":"OAUTH_KV","id":"{kv}"}}],
             "exports": {{"MyMCP":{{"type":"durable-object","storage":"sqlite"}},"FamilyMCP":{{"type":"durable-object","storage":"sqlite"}}}},
-            "durable_objects": {{"bindings":[{{"class_name":"MyMCP","name":"MCP_OBJECT"}},{{"class_name":"FamilyMCP","name":"FAMILY_MCP_OBJECT"}}]}},
+            "durable_objects": {{"bindings":[{{"name":"MCP_OBJECT","class_name":"MyMCP"}},{{"name":"FAMILY_MCP_OBJECT","class_name":"FamilyMCP"}}]}},
             "observability": {{"enabled":false}}
           }}\n''')
           PY
