@@ -28,3 +28,12 @@
 - ci.yml 節流原檔逐字保存至 `docs/actions-throttle/ci.yml`（commit `634ba98`，blob `c788eb4920d1001d0b78b53f22b261f453c632db`，SHA-256 `98866f8c0186d7838283b8184781b924c1711c00150cca07b0654bd9e126d189`），供 GPT 直接安裝至 `.github/workflows/ci.yml`；ci.yml 本身尚未安裝，不得宣稱已安裝。
 - PR #292 合併為 main `8eab176`；main 讀回 Watchdog cron `*/30`、docs ci.yml blob 一致。PR 檢查：single-writer success、family gates skipped、type-check failure（38s，run 50816073296；本 PR 僅 cron＋docs、未觸 src/tests/scripts/package，失敗原因 annotation 我方讀不到，待 GPT 查核；合併未被必要條件擋下）。
 - 12/22 23:40 自主日報驗收排程保留。鑽石日報結案待 ci.yml 安裝讀回＋12/22 驗收通過。US$0，spending limit 仍未驗證。
+
+
+## 附錄102（2026-12-21 22:06 後追加；母本附錄101不在本 repo 可搜尋範圍，逐位元組母本保留待 GPT 側核對，本文件僅尾部追加、未刪減歷史）
+
+- 鑽石 R12：Run 50816073296 test:research ERR_ASSERTION 根因為既有測試仍要求 Watchdog cron */5（GPT 原始日誌確認，非額度拒絕）。修正 tests/deploy-cloudflare-workflow.test.ts 單行斷言 */5→*/30（commit 1743620，PR #293，mergeable clean 後合併 main 6d8ff85，main 讀回 blob ddc3d7d）。
+- ci.yml 節流原檔（docs/actions-throttle/ci.yml，SHA-256 98866f8c…d189）安裝至 .github/workflows/ci.yml 實測 403（GitHub App 無 workflows 權限），尚未安裝；diff 僅 paths/concurrency/timeout15，必要檢查（type-check/test:research/wrangler dry-run/family gates）完整保留，待 GPT 安裝讀回。
+- OHLC：PR #593 main 8bc3896 19 workflow 節流保留；Run 50815612628 原始日誌我方讀不到（無 Actions run 工具、status 403），根因未證實，不反覆重試，待 GPT 日誌。
+- Billing spending limit 我方無法讀取，未假設已設定；US$0 維持。
+- 12/22 23:40 自主日報驗收保留；通過後鑽石日報正式結案。OHLC 主線獨立。
