@@ -346,13 +346,22 @@ export async function getTpexJson(url: string, label: string) {
   }
 }
 
-function officialModernUrl(dataset: "institutional" | "margin", tradeDate: string) {
-  // Current official web query uses Gregorian slash dates and omits the
-  // optional security filter for the full market. Legacy PHP keeps ROC dates.
-  const date = encodeURIComponent(adSlashDate(tradeDate));
+function officialModernUrl(dataset: "institutional" | "margin", tradeDate: string, gregorian = false) {
+  // Preserve the proven ROC route. Gregorian is a bounded transport fallback.
+  const date = encodeURIComponent(gregorian ? adSlashDate(tradeDate) : rocDate(tradeDate));
+  const suffix = gregorian ? "&response=json" : "&id=&response=json";
   return dataset === "institutional"
-    ? "https://www.tpex.org.tw/www/zh-tw/insti/dailyTrade?type=Daily&sect=EW&date=" + date + "&response=json"
-    : "https://www.tpex.org.tw/www/zh-tw/margin/balance?date=" + date + "&response=json";
+    ? "https://www.tpex.org.tw/www/zh-tw/insti/dailyTrade?type=Daily&sect=EW&date=" + date + suffix
+    : "https://www.tpex.org.tw/www/zh-tw/margin/balance?date=" + date + suffix;
+}
+
+async function loadModernInstitutionalOrMargin(dataset: "institutional" | "margin", tradeDate: string, label: string, fetcher: typeof fetch) {
+  try {
+    return await getTpexJsonAny(officialModernUrl(dataset, tradeDate), label, fetcher);
+  } catch (error) {
+    if (!isSourceTransportFailure(error)) throw error;
+    return getTpexJsonAny(officialModernUrl(dataset, tradeDate, true), label + "_AD", fetcher);
+  }
 }
 
 function normalizedOfficialModernRows(dataset: "institutional" | "margin", rows: any[][], tradeDate: string) {
@@ -390,7 +399,7 @@ async function getExactRelayOrOfficialWeb(
     const modernLabel = dataset === "institutional" ? "TPEX_3INSTI_MODERN_EXACT_DATE" : "TPEX_MARGIN_MODERN_EXACT_DATE";
     try {
       // The modern date-addressable endpoint proves its date at root/table level.
-      const body = await getTpexJsonAny(officialModernUrl(dataset, tradeDate), modernLabel, fetcher);
+      const body = await loadModernInstitutionalOrMargin(dataset, tradeDate, modernLabel, fetcher);
       const rows = modernExactDateRows(body, tradeDate, modernLabel);
       const normalized = normalizedOfficialModernRows(dataset, rows, tradeDate);
       if (!normalized.length) throw new Error(modernLabel + "_exact_date_empty");
