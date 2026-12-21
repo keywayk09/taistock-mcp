@@ -77,3 +77,11 @@
 - OHLC 個股日K v2 本機世代 405,539 筆至 2026-12-18（DAY_VERIFIED 增量 508 筆接入；12/21 507 筆 PARTIAL 未接入）；母版 vs canonical 重疊 167,555 列逐列對帳零差異。TXF 世代鎖定不重做。
 - 個股分鐘 2026-12-18 首段（1m 94,619／5m 25,123 列）本機 Parquet+ZSTD 建成；其餘月份待 bulk materialize／Actions 恢復。
 - DuckDB 唯讀查詢對新世代實測通過；鑽石/GPT/家人三方實際驗收保留正式發布後。12/22 23:40 自主日報驗收排程保留；US$0、未觸發 Actions。
+
+## 附錄102追加：private Release 持久備份完成（2026-12-22 00:13 Asia/Taipei）
+
+- 三個 private Release 持久備份已上傳並驗證（瀏覽器登入上傳，未觸發 Actions）：
+  - `ohlc-txf-parquet-seed-v1`：`txf-parquet-v1.tar.gz`，118,145,352 bytes，sha256 `44db2337…ab02c` 吻合。
+  - `ohlc-stock-1d-parquet-v2-20261221`：`parquet-stock-1d-v2-local.tar.gz`，36,730,573 bytes，sha256 `8e8c138a…ab42`，附鎖定 manifest json。
+  - `ohlc-stock-minute-parquet-v1-20261221`：2,641,114 bytes，sha256 `abc0f787…f590`。
+- VM 外副本完成，持久保存風險解除；本機世代 ≠ GitHub 正式發布，正式發布／分支合併／首次自主同步／三方唯讀驗收仍待 2027-01-01 09:00 Actions 額度恢復後依斷點執行。維持 OHLC 07.6／TXF、鑽石 R12、US$0，暖機旗標維持 0。
