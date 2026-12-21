@@ -50,3 +50,12 @@
 - PR checks：combined status pending、total_count 0（checks 未啟動，疑同帳號 billing/spending limit 拒絕），不宣稱 CI 綠燈；mergeable_state unstable 但無 required checks 阻擋。
 - PR #294 已合併，merge commit 7bbd98b；main 讀回 .github/workflows/ci.yml blob 0a5137f，paths/concurrency/timeout 確認生效。
 - 12/22 23:40 自主法人日報驗收排程保留啟用；驗收通過後鑽石日報工程結案。未改核心、未重複部署、US$0。
+
+## Billing 查核（2026-12-21 22:38–22:40 Asia/Taipei，瀏覽器唯讀稽核）
+
+- 方案 GitHub Free $0/month；Actions included 2,000 minutes/month；計費週期 Dec 1–31, 2026；頁面顯示 Resets in 11 days（無確切時間）。
+- Included compute $12 used of $12 已用滿；Actions Linux 已用約 4,391→4,396 分鐘（稽核期間即時增加），Gross 約 $26.35、Billed $0.00；Amount to be billed $0，Next payment date「-」。
+- Budgets 5 個（Actions/Codespaces/Copilot/Packages/Git LFS）皆 Amount $0、Status「Usage blocked — 100%」；無獨立 spending limit 欄位。
+- Billing/Plans/Payment 頁無 payment failure/past due/restriction 橫幅、無欠款、無已存付款方式。
+- 結論：Runner 拒絕為免費額度耗盡＋$0 budget 阻擋，非付款異常；US$0 限制實際生效。禁止提高付費上限/升級/新增付費服務/反覆觸發 Actions；額度恢復後沿用既有自主排程及斷點接續主線。
+- Repo Actions 分鐘：taistock-mcp 2,396、tv-papertrader 1,959；gross metered tv-papertrader $18.28、taistock-mcp $14.35、ai-toolbox $0.17、claude-fable5 $0.07。Workflow 層級排行頁面未顯示。
