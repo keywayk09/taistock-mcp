@@ -5,7 +5,29 @@ on:
     branches:
       - research/trai-foundation-v1
       - main
+    paths:
+      - 'src/**'
+      - 'tests/**'
+      - 'scripts/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'tsconfig.json'
+      - 'wrangler.jsonc'
+      - '.github/workflows/ci.yml'
   pull_request:
+    paths:
+      - 'src/**'
+      - 'tests/**'
+      - 'scripts/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'tsconfig.json'
+      - 'wrangler.jsonc'
+      - '.github/workflows/ci.yml'
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -13,6 +35,7 @@ permissions:
 jobs:
   type-check:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -26,6 +49,7 @@ jobs:
   family-v3-cloudflare-startup-gate:
     if: github.event_name == 'pull_request' && github.head_ref == 'feature/family-shared-read-intelligence-v3-20260822'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     env:
       GATE_WORKER_NAME: taistock-mcp-family-v3-gate
     steps:
@@ -48,7 +72,7 @@ jobs:
           test -n "${CLOUDFLARE_API_TOKEN:-}"
           test -n "${CLOUDFLARE_ACCOUNT_ID:-}"
           endpoint="https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/storage/kv/namespaces"
-          curl -fsS "${endpoint}?per_page=1000" -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" -H 'Content-Type: application/json' > /tmp/oauth-kv-list.json
+          curl -fsS "${endpoint}?per_page=1000" -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" -H 'Content-Type: application/json' -o /tmp/oauth-kv-list.json
           python - <<'PY' >> "$GITHUB_OUTPUT"
           import json
           from pathlib import Path
@@ -111,6 +135,7 @@ jobs:
   family-lkg-cloudflare-startup-control:
     if: github.event_name == 'pull_request' && github.head_ref == 'feature/family-shared-read-intelligence-v3-20260822'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     env:
       GATE_WORKER_NAME: taistock-mcp-family-lkg-gate
       LKG_SHA: fe152fc160e65e3972999fd70035626e573e7d57
@@ -134,7 +159,7 @@ jobs:
         run: |
           set -euo pipefail
           endpoint="https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/storage/kv/namespaces"
-          curl -fsS "${endpoint}?per_page=1000" -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" -H 'Content-Type: application/json' > /tmp/oauth-kv-list.json
+          curl -fsS "${endpoint}?per_page=1000" -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" -H 'Content-Type: application/json' -o /tmp/oauth-kv-list.json
           python - <<'PY' >> "$GITHUB_OUTPUT"
           import json
           from pathlib import Path
