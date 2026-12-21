@@ -37,3 +37,9 @@
 - OHLC：PR #593 main 8bc3896 19 workflow 節流保留；Run 50815612628 原始日誌我方讀不到（無 Actions run 工具、status 403），根因未證實，不反覆重試，待 GPT 日誌。
 - Billing spending limit 我方無法讀取，未假設已設定；US$0 維持。
 - 12/22 23:40 自主日報驗收保留；通過後鑽石日報正式結案。OHLC 主線獨立。
+
+## 附錄102 續（2026-12-21 22:15 台北，權限阻塞處置）
+- PR #293/main 6d8ff85 Watchdog 測試斷言修正鎖定，不重做。
+- ci.yml 節流原檔 docs/actions-throttle/ci.yml 與現行 .github/workflows/ci.yml 逐行 diff 已核對：僅新增 push/PR paths、concurrency cancel-in-progress、三 job timeout-minutes 15；type-check/test:research/wrangler dry-run/family gates 全保留。
+- GitHub connector 文件證實：App user token 無 OAuth scope 可升級，存取由 App 權限＋repo 選取決定；workflows 寫入屬 App 權限，用戶重新授權/repo 選取無法解除。解除管道為具 workflows 權限的既有連線（GPT）或用戶瀏覽器登入 GitHub 網頁編輯。未重複嘗試已知 403 寫入。
+- 12/22 23:40 自主日報驗收保留。ci 安裝合併讀回後、驗收通過才結案。
