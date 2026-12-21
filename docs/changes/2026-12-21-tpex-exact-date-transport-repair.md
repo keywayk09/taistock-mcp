@@ -43,3 +43,10 @@
 - ci.yml 節流原檔 docs/actions-throttle/ci.yml 與現行 .github/workflows/ci.yml 逐行 diff 已核對：僅新增 push/PR paths、concurrency cancel-in-progress、三 job timeout-minutes 15；type-check/test:research/wrangler dry-run/family gates 全保留。
 - GitHub connector 文件證實：App user token 無 OAuth scope 可升級，存取由 App 權限＋repo 選取決定；workflows 寫入屬 App 權限，用戶重新授權/repo 選取無法解除。解除管道為具 workflows 權限的既有連線（GPT）或用戶瀏覽器登入 GitHub 網頁編輯。未重複嘗試已知 403 寫入。
 - 12/22 23:40 自主日報驗收保留。ci 安裝合併讀回後、驗收通過才結案。
+
+## 附錄102 續（2026-12-21 22:30 台北，ci 節流安裝合併）
+- 瀏覽器管道（用戶登入 GitHub）將節流 ci 安裝至 .github/workflows/ci.yml，分支 chore/ci-throttle-install-20261221 HEAD e499707，PR #294。
+- 核對：diff 1 檔 +27/-2，push/PR paths、concurrency cancel-in-progress、三 job timeout-minutes 15 生效，type-check/test:research/wrangler dry-run/family gates 保留。揭露：分支 blob 0a5137f 與 docs 原檔 blob c788eb4 非逐字一致，差異僅 2 行 curl 輸出由 `> /tmp/oauth-kv-list.json` 改 `-o /tmp/oauth-kv-list.json`（功能等價）；其餘與原檔一致。
+- PR checks：combined status pending、total_count 0（checks 未啟動，疑同帳號 billing/spending limit 拒絕），不宣稱 CI 綠燈；mergeable_state unstable 但無 required checks 阻擋。
+- PR #294 已合併，merge commit 7bbd98b；main 讀回 .github/workflows/ci.yml blob 0a5137f，paths/concurrency/timeout 確認生效。
+- 12/22 23:40 自主法人日報驗收排程保留啟用；驗收通過後鑽石日報工程結案。未改核心、未重複部署、US$0。
