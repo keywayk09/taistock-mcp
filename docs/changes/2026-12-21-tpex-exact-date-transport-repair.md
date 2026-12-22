@@ -149,3 +149,9 @@
 - 對照摘要：符合 #4 Parquet+ZSTD（本機世代）、#10 US$0（2026-12-21 22:40 Billing 驗證：Free 2,000 分鐘用滿、billed US$0、五個 US$0 budgets 阻擋，約 2027-01-01 重置）；其餘部分——日K v2 405,539 列至 2026-12-18（2025 增補 54,489、TPEx 待抓 19,325、12-15 缺、12-21 PARTIAL 未 DAY_VERIFIED）；分鐘 v3 12,078,429 列（2026-03 起）＋Fugle pilot 180,061 列，全量排 17:00；TXF 1m 3,871,099／5m 772,555／1D 6,389 本機全歷史、正式同步未跑；5m 修正段 1,043,788 列待 canonical 合併與上傳；佇列 119,357 零推進為 pace cap 設計、6588 PARTIAL、fdd596d 待正式部署；排程 16:50 查核／17:00 Fugle 全量／18:00 日報／23:40 驗收／2027-01-01 額度 resume 保留。
 - 本段尾部追加，歷史不刪減；docs 零 Actions 觸發；未讀金鑰。
 - 16:01 修正：不新增 Google Drive 備份路徑（Drive 上傳核准已由用戶拒絕、未執行）；維持 Parquet+ZSTD＋GitHub Private Release；Fugle 授權先釐清（官方無私人備份明文許可、禁止未經同意重製/散佈/傳送第三人），確認前原始資料不上 Release；暫沿用原量化電腦保存，交接包已備（pilot tar.gz sha256 ac44fa29…4781＋README＋SHA256SUMS，暴富不連接不遠端）；授權詢問稿已備待用戶確認寄出；17:00 全量排程保留。
+
+## 管線接線查核與修正（2026-12-22 16:07 Asia/Taipei，用戶指示）
+- 原管線地圖：Fugle 每日源已接 canonical 至 2026-12-21；Writer/CAS 佇列 119,357 零推進為 pace cap 設計、pace v2 30/30 未部署、fdd596d 待正式部署、Actions 額度至約 2027-01-01；分鐘 v3 12,078,429 列、日K v2 405,539、TXF 1m 3,871,099 本機世代鎖定；5m 修正段 1,043,788 待 canonical 合併；Private Release 部分已上傳 digest 相符；唯讀三方驗收未完成。查核檔 pipeline-wiring-audit-20261222.md。
+- 年切片偏離根因：平行本機旁路，未接 Writer/CAS（佇列 cap-bound 承載不了 2,044 請求）、canonical、指標欄、備份、唯讀；原自動流程未被修改，阻塞是繞道原因非結果。
+- 接線修正：wire_pipeline.py+wire_indicators.mjs 沿用既有版式/引擎——raw→1m 月分區 Parquet+ZSTD→5m 衍生→indicators.js apply5mRows 因果指標→manifest/checkpoint（v3 schema）→備份 tarball+sha256。Pilot 實測 26 segments、220,474 列（1m 180,061/5m 40,413、ema_5 非空 40,413）、tar sha256 064d1093…。17:00 全量排程已更新含接線步驟，slice4 對帳不覆寫。
+- 授權：官方明文禁止未經同意重製/散佈/傳送第三人，Private Release 私人備份未見明文授權、保守不可逕行；LICENSE_GATE.json 閘門保留，確認前不上傳不刪功能，詢問稿待寄。不新增 Drive、Windows 非前置、US$0、不觸發 Actions。
