@@ -102,3 +102,35 @@
 - (5) 佇列零推進證實為 pace cap 設計（written 6,064＋預留4,000>10,000，next_at 台北12/22 08:00）；08:00 slice 符合每日優先規範（閘門 wait）；raw kind 預測修正 patch 本機保存待部署。
 - (6) 162列可合法因果補算；修正段972列 LOCAL_CORRECTION_ONLY 已產出，未覆寫原世代。
 - (7) 排程四項 enabled 未修改；US$0；未觸發 Actions；未新增金鑰/架構；歷史不刪減。
+
+## 同步段（2026-12-22 02:18–09:28 Asia/Taipei，OHLC 兩輪八項成果合併；OHLC 附錄102 已於 35b6e5e 寫入，本段補鑽石側同步）
+
+### 第一輪（02:18 八項，含後續狀態更新）
+- (1) 整包批量完成：ZIP 454,001,655 bytes sha256 `26953054…e98f6`，白名單解壓 103,815 檔，敏感名 2 檔僅計數未落盤，ZIP 驗證後刪除；未逐檔讀取。
+- (2) 對帳補 101,146 檔（6–7月缺口 9,502 全補、08–12月 +91,644），overlap identical、conflicts 0；v3 世代 12,078,429 列 19 segments；v3 tarball sha256 `372f599c…b7cc` 已分 6 段上傳 private pre-release `ohlc-stock-minute-parquet-v3`，digest 全吻合。
+- (3) Cloudflare GraphQL 用量全 SAFE（Workers 429/100k、DO read 3.35%、written 11.9%、KV write 17.5%），預留 20–30% 不變。
+- (4) pace 動態縮小 patch 13/13 PASS，部署待額度恢復，cap/bulk 決策待 Owner/GPT。
+- (5) V61 已由瀏覽器 UI 停用（disabled manually），未 dispatch。
+- (6) env MANUAL_PATH 硬編長值 5 檔共用唯一閘門，分級像有效憑證（高）、是否仍有效未驗證，不引述值。
+- (7) 972 列修正段鎖定 sha256 `dc757ed0…b0dba` 唯讀未覆寫。
+- 早盤驗收 09:11：12-21 DONE/PARTIAL、6588 error、discovery enqueued 仍 2、佇列 119,357 零推進（pace cap 設計）、day-verified 401、fdd596d 部署未證實、12/15 入列未證實。
+
+### 第二輪（09:18 八項）
+- (1) 鎖定清單實測全相符 0 不符：TXF 1m 3,871,099/5m 772,555/1D 6,389（seed `44db2337…ab02c`）、日K v2 405,539（`8e8c138a…ab42`）、分鐘 v3 12,078,429（`372f599c…b7cc`，6 parts 逐一相符）。
+- (2) 5m 指標空白因果重算完成：全空 800,087 列（09月 197,324、10月 473,652、11月 127,603、其他 1,508），成因整日 raw 補入指標未跑；09月底前 state 跳過空白日、11-09 起已 include-all。修正段 1,043,788 列（filled 800,087＋suffix 243,701）sha256 `21e1c8b1…b3b3`，508/509 檔邊界 exact，原始封存未覆寫，tar.gz 73MB 待上傳，canonical 發布待額度重置正式 pipeline。
+- (3) 缺口盤點：GitHub 整合完成≠全部歷史回補完成；分鐘現有約規格全量 11%（推估），剩餘約 869,676 來源檔/100,331,339 列（推估）；2025 日K 缺約 74,286 列為最大日K缺口；12/15 三者同缺。
+- (4) pace v2：budget=min(q,本機cap剩餘,帳戶headroom)，headroom 扣每日/TXF預留＋安全緩衝5%，stale fail-closed，測試 30/30 PASS，本機保存待部署。
+- (5) PR #593/8bc3896 19 workflow 節流沿用不重做；未發布四項（rankings/個股Parquet/TXF/分鐘 workflow）斷點清單就緒，前置 workflows 權限＋額度約 2027-01-01 重置。
+- (6) 收盤查核基準 09:19：health 200、6588 error PARTIAL、佇列 119,357、enqueued 2、day-verified 401；16:50 查核清單就緒。
+- (7) Env 精確化：V58 三支無 schedule 無依賴，建議與 V61 一併 UI 停用；handler 注入腳本不在正式建置鏈（grep 0 命中），分級維持可能仍有效；Owner 清單定版（停入口→移除/secret→部署→驗舊路徑404→可選清史）。
+- (8) 本接力一次性批量寫入；排程保留、未觸發 Actions、US$0、歷史不刪減。斷點：修正段 tar.gz 上傳、V58 UI 停用（Owner/瀏覽器）、額度重置後部署 fdd596d＋pace v2＋指標 canonical 重算＋正式發布三方驗收、佇列 cap/bulk 決策。
+
+## 同步段（2026-12-22 10:04 輪 Asia/Taipei）
+
+- (1) 6597 邊界標記結案：state 種子偏移衰減至尾列 ~8e-6，後續以修正段 state 續算。
+- (2) 批量來源結論：無合法免費整包 2023 分鐘；Fugle 分K 自 2023-05-23 起、2,044 次年切片待決策；2023 年初缺口三選一待決。文件 `bulk-source-candidates-20261222.md`。
+- (3) 2025 日K增補 54,489 列：TWSE 全補；TPEx 45/212 斷點待夜間續跑 19,325 pair；重疊 22,846 列 100% 一致；合併世代須全期指標重算。
+- (4) Pace v2 沿用，測試 30/30。
+- (5) tag 觸發查核：0 支 tags 觸發、7 支 paths-only；剩餘風險 3 支未停用（`v61-fugle-actions-probe`／`v62-proxy-probe`／`v64-stop-legacy-recovery`）；首選既有 release 加資產。
+- (6) Env Token Owner 輪替清單定版：停用≠撤銷；不輸出憑證。
+- (7) 排程 16:50／18:00／23:40 保留未修改；US$0；docs 零 Actions 觸發；歷史不刪減。
