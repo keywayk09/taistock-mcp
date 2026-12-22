@@ -155,3 +155,5 @@
 - 年切片偏離根因：平行本機旁路，未接 Writer/CAS（佇列 cap-bound 承載不了 2,044 請求）、canonical、指標欄、備份、唯讀；原自動流程未被修改，阻塞是繞道原因非結果。
 - 接線修正：wire_pipeline.py+wire_indicators.mjs 沿用既有版式/引擎——raw→1m 月分區 Parquet+ZSTD→5m 衍生→indicators.js apply5mRows 因果指標→manifest/checkpoint（v3 schema）→備份 tarball+sha256。Pilot 實測 26 segments、220,474 列（1m 180,061/5m 40,413、ema_5 非空 40,413）、tar sha256 064d1093…。17:00 全量排程已更新含接線步驟，slice4 對帳不覆寫。
 - 授權：官方明文禁止未經同意重製/散佈/傳送第三人，Private Release 私人備份未見明文授權、保守不可逕行；LICENSE_GATE.json 閘門保留，確認前不上傳不刪功能，詢問稿待寄。不新增 Drive、Windows 非前置、US$0、不觸發 Actions。
+
+- 2026-12-22 16:11 排程與授權釐清：17:00 為一次性 Fugle 全量年切片歷史取得（用戶 11:16 批准），非每日當日回補；原每日流程（股票 finalized~15:36、TXF 16:45 DONE、回補窗 16:45-午夜）不變。排程指令已加啟動閘門：今日 DONE 後才開始、未 DONE 延後、429/403 立停，不搶每日額度。Fugle 條款逐條核對：Developer Docs 使用規範明文禁出售/出租/轉讓/再授權/傳送予第三人，服務條款一（一）禁未經同意重製/散佈/公開傳輸；本人專屬 GitHub Private Release 私人備份未明文授權、亦未明文禁止，不得推定全面禁止。LICENSE_GATE 改標 unconfirmed_not_explicitly_prohibited，備份管線完整保留，上傳一步待書面確認或用戶裁決，主線繼續，部署與授權分開。證據 schedule-license-clarification-20261222.md。
