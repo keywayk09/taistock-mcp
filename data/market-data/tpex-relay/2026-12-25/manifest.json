@@ -1,12 +1,12 @@
 {
   "canonical_storage": "keywayk09/tv-papertrader main/data",
   "capture_errors": {
-    "institutional": "RuntimeError: TPEX_INSTI_OPENAPI_source_date_mismatch:2026-12-24",
-    "margin": "CSV=RuntimeError:TPEX_CSV_SOURCE_DATE_MISMATCH:margin:2026-12-24; prior=RuntimeError: TPEX_MARGIN_OPENAPI_source_date_mismatch:2026-12-24",
-    "sbl_balance": "CSV=RuntimeError:TPEX_CSV_SOURCE_DATE_MISMATCH:sbl_balance:2026-12-24; prior=RuntimeError: TPEX_SBL_MODERN_exact_date_empty",
-    "sbl_volume": "CSV=RuntimeError:TPEX_CSV_SOURCE_DATE_MISMATCH:sbl_volume:2026-12-24; prior=RuntimeError: TPEX_SBL_MODERN_exact_date_empty"
+    "institutional": "RuntimeError: TPEX_INSTI_WATCHDOG_exact_date_empty",
+    "margin": "RuntimeError: TPEX_MARGIN_WATCHDOG_exact_date_empty",
+    "sbl_balance": "RuntimeError: TPEX_SBL_WATCHDOG_exact_date_empty",
+    "sbl_volume": "RuntimeError: TPEX_SBL_WATCHDOG_exact_date_empty"
   },
-  "captured_at_utc": "2026-12-25T16:36:08.283105Z",
+  "captured_at_utc": "2026-12-25T19:25:05.264606Z",
   "datasets": {},
   "missing_datasets": [
     "institutional",
@@ -18,5 +18,5 @@
   "source_owner": "TPEx",
   "status": "PARTIAL",
   "trade_date": "2026-12-25",
-  "transport": "GitHub hosted runner exact-date official TPEx JSON API with legacy official fallback"
+  "transport": "GitHub hosted runner exact-date watchdog"
 }
