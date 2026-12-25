@@ -2,7 +2,7 @@
   "canonical_storage": "keywayk09/tv-papertrader main/data",
   "capture_errors": {
     "institutional": "RuntimeError: TPEX_INSTI_OPENAPI_source_date_mismatch:2026-12-24",
-    "margin": "CSV=URLError:<urlopen error [Errno 104] Connection reset by peer>; prior=RuntimeError: TPEX_MARGIN_OPENAPI_source_date_mismatch:2026-12-24",
+    "margin": "CSV=RuntimeError:TPEX_CSV_SOURCE_DATE_MISMATCH:margin:2026-12-24; prior=RuntimeError: TPEX_MARGIN_OPENAPI_source_date_mismatch:2026-12-24",
     "sbl_balance": "CSV=RuntimeError:TPEX_CSV_SOURCE_DATE_MISMATCH:sbl_balance:2026-12-24; prior=RuntimeError: TPEX_SBL_MODERN_exact_date_empty",
     "sbl_volume": "CSV=RuntimeError:TPEX_CSV_SOURCE_DATE_MISMATCH:sbl_volume:2026-12-24; prior=RuntimeError: TPEX_SBL_MODERN_exact_date_empty"
   },
