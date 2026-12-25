@@ -1,0 +1,22 @@
+{
+  "canonical_storage": "keywayk09/tv-papertrader main/data",
+  "capture_errors": {
+    "institutional": "RuntimeError: TPEX_INSTI_OPENAPI_source_date_mismatch:2026-12-24",
+    "margin": "CSV=RuntimeError:TPEX_CSV_SOURCE_DATE_MISMATCH:margin:2026-12-24; prior=RuntimeError: TPEX_MARGIN_OPENAPI_source_date_mismatch:2026-12-24",
+    "sbl_balance": "CSV=RuntimeError:TPEX_CSV_SOURCE_DATE_MISMATCH:sbl_balance:2026-12-24; prior=TimeoutError: The read operation timed out",
+    "sbl_volume": "CSV=RuntimeError:TPEX_CSV_SOURCE_DATE_MISMATCH:sbl_volume:2026-12-24; prior=TimeoutError: The read operation timed out"
+  },
+  "captured_at_utc": "2026-12-25T16:36:08.283105Z",
+  "datasets": {},
+  "missing_datasets": [
+    "institutional",
+    "margin",
+    "sbl_balance",
+    "sbl_volume"
+  ],
+  "schema": "TPEX_OFFICIAL_RELAY_V2",
+  "source_owner": "TPEx",
+  "status": "PARTIAL",
+  "trade_date": "2026-12-25",
+  "transport": "GitHub hosted runner exact-date official TPEx JSON API with legacy official fallback"
+}
