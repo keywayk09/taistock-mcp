@@ -1,0 +1,38 @@
+{
+  "canonical_storage": "keywayk09/tv-papertrader main/data",
+  "capture_errors": {
+    "institutional": "URLError: <urlopen error [Errno 104] Connection reset by peer>"
+  },
+  "captured_at_utc": "2026-12-29T17:16:35.604660Z",
+  "datasets": {
+    "margin": {
+      "endpoint": "https://www.tpex.org.tw/www/zh-tw/margin/balance?date=115%2F12%2F29&id=&response=json",
+      "file": "margin.json",
+      "row_count": 931,
+      "sha256": "033360ad7c70b1aa1a5f871ab16c93c3f0a7a5f23acb8981cabb48c2e0cb2995",
+      "source_date": "2026-12-29"
+    },
+    "sbl_balance": {
+      "endpoint": "https://www.tpex.org.tw/web/stock/margin_trading/margin_sbl/margin_sbl_result.php?l=zh-tw&o=data",
+      "file": "sbl_balance.json",
+      "row_count": 941,
+      "sha256": "454851201f26042b6c780480257fafae3986b0cbb460ff8b787064d7a36c734f",
+      "source_date": "2026-12-29"
+    },
+    "sbl_volume": {
+      "endpoint": "https://www.tpex.org.tw/web/stock/aftertrading/short/shtsell_result.php?l=zh-tw&o=data",
+      "file": "sbl_volume.json",
+      "row_count": 1022,
+      "sha256": "0c15042e1238d1a374174229306caef807f4bbf47fe6f8cfa076ea83a05c64c8",
+      "source_date": "2026-12-29"
+    }
+  },
+  "missing_datasets": [
+    "institutional"
+  ],
+  "schema": "TPEX_OFFICIAL_RELAY_V2",
+  "source_owner": "TPEx",
+  "status": "PARTIAL",
+  "trade_date": "2026-12-29",
+  "transport": "GitHub hosted runner exact-date official TPEx JSON API with legacy official fallback"
+}
