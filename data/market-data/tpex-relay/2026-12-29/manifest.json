@@ -1,10 +1,15 @@
 {
   "canonical_storage": "keywayk09/tv-papertrader main/data",
-  "capture_errors": {
-    "institutional": "URLError: <urlopen error [Errno 104] Connection reset by peer>"
-  },
-  "captured_at_utc": "2026-12-29T17:16:35.604660Z",
+  "capture_errors": {},
+  "captured_at_utc": "2026-12-29T18:05:47.916652Z",
   "datasets": {
+    "institutional": {
+      "endpoint": "https://www.tpex.org.tw/www/zh-tw/insti/dailyTrade?type=Daily&sect=EW&date=115%2F12%2F29&id=&response=json",
+      "file": "institutional.json",
+      "row_count": 865,
+      "sha256": "0a049eb79cdaae4bb8d71ed20cf644791b2e1568b3347864181c0b5aba9c70a7",
+      "source_date": "2026-12-29"
+    },
     "margin": {
       "endpoint": "https://www.tpex.org.tw/www/zh-tw/margin/balance?date=115%2F12%2F29&id=&response=json",
       "file": "margin.json",
@@ -27,12 +32,10 @@
       "source_date": "2026-12-29"
     }
   },
-  "missing_datasets": [
-    "institutional"
-  ],
+  "missing_datasets": [],
   "schema": "TPEX_OFFICIAL_RELAY_V2",
   "source_owner": "TPEx",
-  "status": "PARTIAL",
+  "status": "COMPLETE",
   "trade_date": "2026-12-29",
   "transport": "GitHub hosted runner exact-date official TPEx JSON API with legacy official fallback"
 }
