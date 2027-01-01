@@ -6,7 +6,7 @@
     "sbl_balance": "RuntimeError: TPEX_SBL_WATCHDOG_exact_date_empty",
     "sbl_volume": "RuntimeError: TPEX_SBL_WATCHDOG_exact_date_empty"
   },
-  "captured_at_utc": "2027-01-01T21:25:36.522837Z",
+  "captured_at_utc": "2027-01-01T21:27:30.067771Z",
   "datasets": {},
   "missing_datasets": [
     "institutional",
