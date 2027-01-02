@@ -30,6 +30,13 @@
       "row_count": 942,
       "sha256": "d78343cba705ab0e24715c9dc404067e71de3743e01e6338eeab8a14581d643c",
       "source_date": "2026-12-31"
+    },
+    "warrant_quotes": {
+      "endpoint": "https://www.tpex.org.tw/openapi/v1/tpex_warrant_quts",
+      "file": "warrant_quotes.json",
+      "row_count": 12703,
+      "sha256": "9ee5c778c908f892b808cad01e6b62e9b9489937866cc6b0d03c475213f958bd",
+      "source_date": "2026-12-31"
     }
   },
   "missing_datasets": [],
@@ -37,5 +44,6 @@
   "source_owner": "TPEx",
   "status": "COMPLETE",
   "trade_date": "2026-12-31",
-  "transport": "GitHub hosted runner exact-date official TPEx JSON API with legacy official fallback"
+  "transport": "GitHub hosted runner exact-date official TPEx JSON API with legacy official fallback",
+  "warrant_quotes_captured_at_utc": "2027-01-02T20:53:43.568901Z"
 }
