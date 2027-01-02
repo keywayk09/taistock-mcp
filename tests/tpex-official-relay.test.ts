@@ -64,6 +64,13 @@ assert.match(dailyRelay, /sbl_balance/);
 assert.match(dailyRelay, /sbl_volume/);
 assert.match(dailyRelay, /existing_manifest/);
 assert.match(dailyRelay, /REQUIRED_DATASETS/);
+assert.match(dailyRelay, /warrant_quotes/);
+assert.match(dailyRelay, /tpex_warrant_quts/);
+assert.match(dailyRelay, /TPEX_WARRANT_OPENAPI/);
+const watchdogWarrant = read(".github/workflows/tpex-relay-watchdog-v1.yml");
+assert.match(watchdogWarrant, /warrant_quotes/);
+assert.match(watchdogWarrant, /tpex_warrant_quts/);
+assertPythonCompiles("Watchdog relay", watchdogWarrant);
 assert.match(dailyRelay, /21:15/);
 assert.match(dailyRelay, /22:15/);
 assert.match(dailyRelay, /22:45/);
@@ -367,6 +374,7 @@ console.log("P19 exact-date monotonic TPEx daily + historical no-trading evidenc
       "  if 'INSTI' in label and os.environ.get('FIXTURE_PHASE')=='2': raise RuntimeError('INSTITUTIONAL_MUST_BE_RETAINED')",
       "  row=['0']*24; row[0]='5347'; row[1]='Fixture'; row[10]='100'; row[13]='20'; row[22]='5'; row[23]='125'",
       "  return [row]",
+      "def fetch_bytes_with_retry(url,label): raise RuntimeError('WARRANT_NOT_YET_PUBLISHED')",
       "day=dt.date(2026,12,7); trade_date=day.isoformat(); base=ROOT/trade_date",
     ].join("\n"));
   const dir=fs.mkdtempSync(path.join(root,".relay-fixture-"));
@@ -380,7 +388,8 @@ console.log("P19 exact-date monotonic TPEx daily + historical no-trading evidenc
     const m2=manifest(); assert.equal(m2.status,"PARTIAL"); assert.deepEqual(Object.keys(m2.datasets).sort(),["institutional","margin"]);
     assert.deepEqual(m2.datasets.institutional,m1.datasets.institutional);
     assert.equal(m2.capture_errors.institutional,undefined);
-    assert.deepEqual(m2.missing_datasets,["sbl_balance","sbl_volume"]);
+    assert.deepEqual(m2.missing_datasets,["sbl_balance","sbl_volume","warrant_quotes"]);
+    assert.ok(m2.capture_errors.warrant_quotes);
     assert.equal(JSON.parse(fs.readFileSync(path.join(dir,"latest.json"),"utf8")).trade_date,"2026-12-07");
   } finally {fs.rmSync(dir,{recursive:true,force:true});}
 }

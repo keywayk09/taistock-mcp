@@ -1,6 +1,7 @@
 import { normalizeTradeDate } from "./tw-market-data.ts";
+import { getTpexWarrantQuotesRelayPayload } from "./tpex-cloudflare-transport.ts";
 
-export const TW_WARRANT_ACTIVITY_ON_DEMAND_VERSION = "tw-warrant-activity-on-demand/v1.1.2";
+export const TW_WARRANT_ACTIVITY_ON_DEMAND_VERSION = "tw-warrant-activity-on-demand/v1.1.3";
 
 type FetchLike = typeof fetch;
 type JsonRow = Record<string, unknown>;
@@ -22,6 +23,11 @@ type WarrantActivityRow = {
 type CacheEntry = { expires_at: number; promise: Promise<unknown> };
 const CACHE_TTL_MS = 10 * 60 * 1000;
 const FETCH_TIMEOUT_MS = 20_000;
+// Direct TPEx from Cloudflare egress is WAF-answered 302 -> /errors, so the
+// direct attempt is only a bounded first leg (same shape as the other TPEx
+// datasets: direct, then verified relay). Cap it well inside the facade's
+// 22s bound so a hanging direct leg can never starve the relay fallback.
+const TPEX_DIRECT_TIMEOUT_MS = 8_000;
 const cache = new Map<string, CacheEntry>();
 
 function rec(value: unknown): JsonRow {
@@ -146,7 +152,7 @@ async function fetchJsonCached(url: string, fetcher: FetchLike) {
         };
     // Hard per-source deadline: one slow official dataset must not hold
     // the whole family chip read past the facade's 22s optional bound.
-    const signal = AbortSignal.timeout(FETCH_TIMEOUT_MS);
+    const signal = AbortSignal.timeout(isTpex ? TPEX_DIRECT_TIMEOUT_MS : FETCH_TIMEOUT_MS);
     let currentUrl = url;
     let response: Response;
     for (let redirects = 0; ; redirects++) {
@@ -293,7 +299,7 @@ export async function getTwWarrantActivityOnDemand(input: {
     tpex_quotes: "https://www.tpex.org.tw/openapi/v1/tpex_warrant_quts",
   };
   const retrievedAt = new Date().toISOString();
-  type MarketResult = { status: Status; rows: WarrantActivityRow[]; dates: string[]; error: string | null };
+  type MarketResult = { status: Status; rows: WarrantActivityRow[]; dates: string[]; error: string | null; transport?: string };
   const failed = (error: unknown): MarketResult => ({
     status: "ERROR", rows: [], dates: [],
     error: error instanceof Error ? error.message : String(error),
@@ -312,8 +318,39 @@ export async function getTwWarrantActivityOnDemand(input: {
     return listedRows(basic, daily, symbol, input.as_of);
   })().catch(failed);
   const otcTask = (async (): Promise<MarketResult> => {
-    const quotes = await fetchJsonCached(urls.tpex_quotes, fetcher);
-    return otcRows(quotes, symbol, input.as_of);
+    // Same transport shape as institutional/margin/SBL: bounded direct
+    // official attempt first, then the verified exact-date official relay.
+    // Direct TPEx OpenAPI from Cloudflare egress is WAF-answered
+    // 302 -> /errors (v1.1.2 disclosed it as official_redirect_302 instead
+    // of looping); the relay leg is what actually carries TPEx data into
+    // the Worker. A direct response that is empty or dated differently
+    // also falls through to the relay, and both legs' errors are disclosed
+    // when neither yields the requested date. The 302 is never followed
+    // and egress is never disguised.
+    let directError: string;
+    try {
+      const quotes = await fetchJsonCached(urls.tpex_quotes, fetcher);
+      const direct = otcRows(quotes, symbol, input.as_of);
+      if (direct.status === "READY" || direct.status === "READY_EMPTY") {
+        return { ...direct, transport: "TPEX_OPENAPI_DIRECT" };
+      }
+      directError = direct.error ?? `direct_${direct.status.toLowerCase()}`;
+    } catch (error) {
+      directError = error instanceof Error ? error.message : String(error);
+    }
+    try {
+      const relay = await getTpexWarrantQuotesRelayPayload(input.as_of, fetcher);
+      const relayed = otcRows(relay, symbol, input.as_of);
+      if (relayed.status === "READY" || relayed.status === "READY_EMPTY") {
+        return { ...relayed, transport: "TPEX_OFFICIAL_RELAY_V2" };
+      }
+      throw new Error(relayed.error ?? `relay_${relayed.status.toLowerCase()}`);
+    } catch (relayError) {
+      const relayMessage = relayError instanceof Error ? relayError.message : String(relayError);
+      throw new Error(
+        `direct_failed:${directError.slice(0, 180)};relay_failed:${relayMessage.slice(0, 180)}`,
+      );
+    }
   })().catch(failed);
   try {
     const [listed, otc] = await Promise.all([listedTask, otcTask]);
@@ -342,7 +379,16 @@ export async function getTwWarrantActivityOnDemand(input: {
       rows,
       source_health: {
         listed: { status: listed.status, trade_dates: listed.dates, error: listed.error, sources: [urls.twse_basic, urls.twse_daily] },
-        otc: { status: otc.status, trade_dates: otc.dates, error: otc.error, sources: [urls.tpex_quotes] },
+        otc: {
+          status: otc.status,
+          trade_dates: otc.dates,
+          error: otc.error,
+          transport: otc.transport ?? null,
+          sources: [
+            urls.tpex_quotes,
+            `https://raw.githubusercontent.com/keywayk09/taistock-mcp/market-data-relay/data/market-data/tpex-relay/${input.as_of}/warrant_quotes.json`,
+          ],
+        },
       },
       retrieved_at: retrievedAt,
     };

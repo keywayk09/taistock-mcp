@@ -5,7 +5,7 @@ const officialTransportBreaker = new SourceTransportBreaker();
 const BROWSER_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
 const RELAY_ROOT = "https://raw.githubusercontent.com/keywayk09/taistock-mcp/market-data-relay/data/market-data/tpex-relay";
 
-type RelayDataset = "institutional" | "margin" | "sbl_balance" | "sbl_volume";
+type RelayDataset = "institutional" | "margin" | "sbl_balance" | "sbl_volume" | "warrant_quotes";
 
 type RelayManifest = {
   schema: "TPEX_OFFICIAL_RELAY_V2";
@@ -77,6 +77,7 @@ function relayDatasetFor(url: string, label: string): RelayDataset | null {
   if (/mainboard_margin_balance|tpex_margin_openapi|tpex_margin\b/.test(value)) return "margin";
   if (/margin_sbl/.test(value)) return "sbl_balance";
   if (/short_sell/.test(value)) return "sbl_volume";
+  if (/warrant_quts/.test(value)) return "warrant_quotes";
   return null;
 }
 
@@ -492,4 +493,19 @@ export async function getTpexSblPayload(tradeDate: string, fetcher: typeof fetch
       }
     }
   }
+}
+
+/** Exact-date TPEx warrant quotes from the verified official relay.
+ * Direct TPEx OpenAPI from Cloudflare egress is answered 302 -> /errors by
+ * the TPEx WAF (same for institutional/margin/SBL, which is why those
+ * datasets are relay-backed); the warrant dataset was the only family chip
+ * layer without a relay leg, so it stayed PENDING in the Worker while the
+ * identical official URL returned 200 from non-Cloudflare egress. The relay
+ * payload is captured from the official tpex_warrant_quts endpoint by the
+ * existing GitHub-hosted relay runner and is only accepted here with a
+ * matching manifest (schema/trade_date/source_owner), SHA-256, row count,
+ * and every row dated exactly `tradeDate`. No WAF bypass: the Worker never
+ * follows the 302 and never disguises its egress. */
+export async function getTpexWarrantQuotesRelayPayload(tradeDate: string, fetcher: typeof fetch = fetch) {
+  return getRelayDataset("warrant_quotes", tradeDate, fetcher);
 }

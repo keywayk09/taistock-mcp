@@ -159,3 +159,99 @@ resetTwWarrantActivityCacheForTests();
 }
 
 console.log("TW warrant activity v1.1.2 redirect/headers/degrade tests passed");
+
+// v1.1.3: direct TPEx 302 -> /errors from Cloudflare egress falls through to
+// the verified exact-date official relay (the leg institutional/margin/SBL
+// already use). 6510 / 2026-12-31 shape: TWSE [] PENDING + relay 49 rows
+// => DEGRADED, transport disclosed, 302 never followed.
+resetTwWarrantActivityCacheForTests();
+{
+  const relayRows = Array.from({ length: 49 }, (_, i) => ({
+    Date: "1151231",
+    Code: `7${String(i).padStart(5, "0")}`,
+    Name: `測試櫃購${String(i + 1).padStart(2, "0")}`,
+    "TradeVol. ": i < 27 ? "1000" : "0",
+    TradeValue: i < 27 ? "10000" : "0",
+    UnderlyingStockCode: "6510",
+  }));
+  const payload = JSON.stringify(relayRows);
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(payload));
+  const sha256 = Array.from(new Uint8Array(digest)).map((v) => v.toString(16).padStart(2, "0")).join("");
+  const manifest = {
+    schema: "TPEX_OFFICIAL_RELAY_V2",
+    trade_date: "2026-12-31",
+    source_owner: "TPEx",
+    datasets: {
+      warrant_quotes: {
+        source_date: "2026-12-31",
+        row_count: relayRows.length,
+        sha256,
+        endpoint: "https://www.tpex.org.tw/openapi/v1/tpex_warrant_quts",
+        file: "warrant_quotes.json",
+      },
+    },
+  };
+  let tpexCalls = 0;
+  const fetcher: typeof fetch = async (input) => {
+    const url = String(input);
+    if (url.includes("t187ap42_L")) return new Response("[]");
+    if (url.endsWith("/tpex_warrant_quts")) {
+      tpexCalls += 1;
+      return new Response("", { status: 302, headers: { location: "https://www.tpex.org.tw/errors" } });
+    }
+    if (url.endsWith("/2026-12-31/manifest.json")) return new Response(JSON.stringify(manifest));
+    if (url.endsWith("/2026-12-31/warrant_quotes.json")) return new Response(payload + "\n");
+    return new Response("not found", { status: 404 });
+  };
+  const result = await getTwWarrantActivityOnDemand({ symbol: "6510", as_of: "2026-12-31", fetcher });
+  assert.equal(tpexCalls, 1, "WAF 302 must not be followed");
+  assert.equal(result.version, "tw-warrant-activity-on-demand/v1.1.3");
+  assert.equal(result.status, "DEGRADED");
+  assert.equal(result.ok, true);
+  assert.equal(result.summary.warrant_count, 49);
+  assert.equal(result.source_health?.listed.status, "PENDING");
+  assert.equal(result.source_health?.otc.status, "READY");
+  assert.equal((result.source_health?.otc as any)?.transport, "TPEX_OFFICIAL_RELAY_V2");
+}
+
+// v1.1.3: a relay payload that fails SHA verification is rejected, and the
+// error discloses both the direct 302 and the relay failure (no silent
+// substitution, no READY_EMPTY).
+resetTwWarrantActivityCacheForTests();
+{
+  const manifest = {
+    schema: "TPEX_OFFICIAL_RELAY_V2",
+    trade_date: "2026-12-31",
+    source_owner: "TPEx",
+    datasets: {
+      warrant_quotes: {
+        source_date: "2026-12-31",
+        row_count: 1,
+        sha256: "0".repeat(64),
+        endpoint: "https://www.tpex.org.tw/openapi/v1/tpex_warrant_quts",
+        file: "warrant_quotes.json",
+      },
+    },
+  };
+  const fetcher: typeof fetch = async (input) => {
+    const url = String(input);
+    if (url.includes("t187ap42_L")) return new Response("[]");
+    if (url.endsWith("/tpex_warrant_quts")) {
+      return new Response("", { status: 302, headers: { location: "https://www.tpex.org.tw/errors" } });
+    }
+    if (url.endsWith("/2026-12-31/manifest.json")) return new Response(JSON.stringify(manifest));
+    if (url.endsWith("/2026-12-31/warrant_quotes.json")) {
+      return new Response(JSON.stringify([{ Date: "1151231", Code: "700001", Name: "測試櫃購01", "TradeVol. ": "1", TradeValue: "1", UnderlyingStockCode: "6510" }]));
+    }
+    return new Response("not found", { status: 404 });
+  };
+  const result = await getTwWarrantActivityOnDemand({ symbol: "6510", as_of: "2026-12-31", fetcher });
+  assert.equal(result.status, "PENDING");
+  assert.equal(result.ok, false);
+  assert.equal(result.summary.warrant_count, 0);
+  assert.equal(result.source_health?.otc.status, "ERROR");
+  assert.match(result.source_health?.otc.error ?? "", /direct_failed:official_redirect_302:https:\/\/www\.tpex\.org\.tw\/errors/);
+  assert.match(result.source_health?.otc.error ?? "", /relay_failed:TPEX_RELAY_sha_mismatch:warrant_quotes/);
+}
+
+console.log("TW warrant activity v1.1.3 relay fallback tests passed");
