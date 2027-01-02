@@ -224,9 +224,8 @@ export const TW_CHIP_INTELLIGENCE_REGISTRY = Object.freeze({
       market: "otc",
       tier: "OFFICIAL_PRIMARY",
       status: "READY",
-      source_name: "TPEx warrant info + warrant quotes OpenAPI",
+      source_name: "TPEx warrant quotes OpenAPI (side from official warrant name)",
       url_templates: [
-        "https://www.tpex.org.tw/openapi/v1/tpex_warrant",
         "https://www.tpex.org.tw/openapi/v1/tpex_warrant_quts",
       ],
       parser_contract: "getTwWarrantActivityOnDemand",

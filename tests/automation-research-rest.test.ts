@@ -169,8 +169,8 @@ assert.match(wrapperSource, /const response = await app\.fetch\(request, env, ct
 assert.match(wrapperSource, /\(url\.pathname === "\/" \|\| url\.pathname === "\/health"\)/);
 assert.match(wrapperSource, /return withOnDemandHealthMetadata\(response\)/);
 assert.match(wrapperSource, /return response/);
-assert.match(wrapperSource, /status:\s*"RETIRED_NOOP"/);
-assert.match(wrapperSource, /reason:\s*"NON_OHLC_CHIP_DATA_MOVED_TO_ON_DEMAND"/);
+assert.match(wrapperSource, /runExtendedScheduledMarketDataController/);
+assert.match(wrapperSource, /ENABLED_GAP_FILL_AND_DAILY_INCREMENTAL/);
 assert.doesNotMatch(wrapperSource, /return app\.scheduled\(/);
 assert.match(wrapperSource, /export \{ FamilyMCP, MyMCP \} from "\.\/index-v6\.ts"/);
 assert.match(ohlcRouteSource, /LEGACY_DERIVED_1M_LOTS_TO_SHARES/);

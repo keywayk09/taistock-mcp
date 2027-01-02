@@ -77,11 +77,11 @@ assert.match(schedule, /HISTORY_BOOTSTRAP/);
 assert.doesNotMatch(schedule, /TRADING_EVENING_EXTENDED/);
 assert.doesNotMatch(schedule, /PREVIOUS_DAY_OVERNIGHT_CATCHUP/);
 
-// Migration contract: the scheduler implementation can remain callable for
-// diagnostics/history tests, but wrangler must not bind an automatic cron. This
-// is the actual Production switch that stops future bulk chip capture.
-assert.doesNotMatch(wrangler, /"triggers"\s*:/);
-assert.doesNotMatch(wrangler, /"crons"\s*:/);
+// 2027-01-03 user-approved reversal of the retirement: the 5-minute cron is
+// rebound for sequential gap-fill (pointer froze 2026-08-20) + daily
+// incremental anti-stall. Exactly one cron expression is allowed.
+assert.match(wrangler, /"triggers"\s*:/);
+assert.match(wrangler, /"crons"\s*:\s*\["\*\/5 \* \* \* \*"\]/);
 assert.match(entrypoint, /async scheduled\(controller: ScheduledController/);
 assert.match(entrypoint, /runExtendedScheduledMarketDataController/);
 assert.match(deployWorkflow, /npx wrangler deploy/);
@@ -186,4 +186,4 @@ assert.equal(parsed[0]?.open, false);
 assert.equal(parsed[1]?.date, "2026-02-23");
 assert.equal(parsed[1]?.open, true);
 
-console.log("market-data legacy scheduler retained but automatic Cloudflare cron retirement contract passed");
+console.log("market-data gap-fill/daily cron rebound contract passed");

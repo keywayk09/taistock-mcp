@@ -1,6 +1,6 @@
 import { normalizeTradeDate } from "./tw-market-data.ts";
 
-export const TW_WARRANT_ACTIVITY_ON_DEMAND_VERSION = "tw-warrant-activity-on-demand/v1.0.0";
+export const TW_WARRANT_ACTIVITY_ON_DEMAND_VERSION = "tw-warrant-activity-on-demand/v1.1.2";
 
 type FetchLike = typeof fetch;
 type JsonRow = Record<string, unknown>;
@@ -21,6 +21,7 @@ type WarrantActivityRow = {
 
 type CacheEntry = { expires_at: number; promise: Promise<unknown> };
 const CACHE_TTL_MS = 10 * 60 * 1000;
+const FETCH_TIMEOUT_MS = 20_000;
 const cache = new Map<string, CacheEntry>();
 
 function rec(value: unknown): JsonRow {
@@ -38,8 +39,13 @@ function normalizeKey(value: string) {
   return value.toLowerCase().replace(/[\s_()（）%％/\\.,:：;；\-]/g, "");
 }
 
+const entryCache = new WeakMap<JsonRow, readonly (readonly [string, unknown])[]>();
 function getValue(row: JsonRow, aliases: string[]) {
-  const entries = Object.entries(row).map(([key, value]) => [normalizeKey(key), value] as const);
+  let entries = entryCache.get(row);
+  if (!entries) {
+    entries = Object.entries(row).map(([key, value]) => [normalizeKey(key), value] as const);
+    entryCache.set(row, entries);
+  }
   for (const alias of aliases) {
     const target = normalizeKey(alias);
     const exact = entries.find(([key]) => key === target);
@@ -77,7 +83,7 @@ function warrantName(row: JsonRow) {
 }
 
 function underlyingCode(row: JsonRow) {
-  const direct = text(getValue(row, ["標的證券代號", "標的代號", "權證標的", "UnderlyingSecurityCode", "UnderlyingCode"]));
+  const direct = text(getValue(row, ["標的證券代號", "標的代號", "權證標的", "UnderlyingSecurityCode", "UnderlyingStockCode", "UnderlyingCode"]));
   const directMatch = direct.match(/\b(\d{4,6})\b/);
   if (directMatch) return directMatch[1];
   const combined = text(getValue(row, ["標的證券指數", "標的證券/指數", "標的或指數", "UnderlyingSecurityIndex"]));
@@ -86,17 +92,24 @@ function underlyingCode(row: JsonRow) {
 
 function sideOf(row: JsonRow): WarrantSide {
   const raw = text(getValue(row, ["權證類型", "認購售", "認購(售)", "種類", "CallPut", "Type"]));
-  if (/認購|\bcall\b|購/i.test(raw)) return "CALL";
-  if (/認售|\bput\b|售/i.test(raw)) return "PUT";
+  if (/認購|^c$|\bcall\b/i.test(raw)) return "CALL";
+  if (/認售|^p$|\bput\b/i.test(raw)) return "PUT";
+  // TPEx warrant quotes have no Call/Put field; the official warrant short
+  // name ends with 購/售 + serial (verified 12,703/12,703 vs tpex_warrant
+  // Call/Put on 2026-12-31 data, zero mismatches), so derive side from it
+  // instead of fetching the slow (~10s) TPEx warrant-info dataset.
+  const name = warrantName(row);
+  if (/購\d*$/.test(name) || /牛\d*$/.test(name)) return "CALL";
+  if (/售\d*$/.test(name) || /熊\d*$/.test(name)) return "PUT";
   return "UNKNOWN";
 }
 
 function dailyAmount(row: JsonRow) {
-  return numberOf(getValue(row, ["成交金額", "Amount", "TradingValue", "TradeAmount"]));
+  return numberOf(getValue(row, ["成交金額", "Amount", "TradingValue", "TradeAmount", "TradeValue"]));
 }
 
 function dailyVolume(row: JsonRow) {
-  return numberOf(getValue(row, ["成交數量", "成交量", "Volume", "TradingVolume", "TradeVolume"]));
+  return numberOf(getValue(row, ["成交數量", "成交量", "Volume", "TradingVolume", "TradeVolume", "TradeVol"]));
 }
 
 async function fetchJsonCached(url: string, fetcher: FetchLike) {
@@ -104,14 +117,65 @@ async function fetchJsonCached(url: string, fetcher: FetchLike) {
   const existing = cache.get(url);
   if (existing && existing.expires_at > now) return existing.promise;
   const promise = (async () => {
-    const response = await fetcher(url, {
-      headers: {
-        Accept: "application/json,text/plain,*/*",
-        "User-Agent": "Diamond-Warrant-Activity-ReadOnly/1.0",
-      },
-    });
+    // Edge cache (Workers only): TPEx warrant quotes take 6-12s to generate
+    // upstream, so the in-isolate cache alone re-pays that on every cold
+    // isolate. Daily datasets change once a day; 30m edge TTL is safe and
+    // the exact-date check below still guards freshness.
+    const edge = typeof caches !== "undefined" ? caches.default : null;
+    if (edge) {
+      const hit = await edge.match(url).catch(() => undefined);
+      if (hit) return JSON.parse(await hit.text());
+    }
+    // Follow the established TPEx transport norm (tpex-cloudflare-transport.ts):
+    // manual redirects + browser headers. Default redirect-following from
+    // Cloudflare egress turns a TPEx WAF 302 into an opaque
+    // "Too many redirects" loop with no Location to diagnose. Only a
+    // same-origin https canonical redirect (pathname unchanged, max 2 hops)
+    // is followed; anything else is surfaced immediately with its Location.
+    const isTpex = new URL(url).hostname === "www.tpex.org.tw";
+    const headers: Record<string, string> = isTpex
+      ? {
+          Accept: "application/json,text/plain,*/*",
+          "Accept-Language": "zh-TW,zh;q=0.9,en;q=0.8",
+          Referer: "https://www.tpex.org.tw/",
+          "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36",
+        }
+      : {
+          Accept: "application/json,text/plain,*/*",
+          "User-Agent": "Diamond-Warrant-Activity-ReadOnly/1.0",
+        };
+    // Hard per-source deadline: one slow official dataset must not hold
+    // the whole family chip read past the facade's 22s optional bound.
+    const signal = AbortSignal.timeout(FETCH_TIMEOUT_MS);
+    let currentUrl = url;
+    let response: Response;
+    for (let redirects = 0; ; redirects++) {
+      response = await fetcher(currentUrl, { redirect: "manual", signal, headers });
+      if (response.status < 300 || response.status >= 400) break;
+      const location = response.headers.get("location") ?? "unknown";
+      if (redirects >= 2) throw new Error(`official_redirect_limit:${location}`);
+      let nextUrl: URL;
+      try {
+        nextUrl = new URL(location, currentUrl);
+      } catch {
+        throw new Error(`official_redirect_${response.status}:${location}`);
+      }
+      const current = new URL(currentUrl);
+      if (nextUrl.protocol !== "https:" || nextUrl.origin !== current.origin) {
+        throw new Error(`official_redirect_origin_rejected:${location}`);
+      }
+      if (nextUrl.pathname !== current.pathname) {
+        throw new Error(`official_redirect_${response.status}:${location}`);
+      }
+      currentUrl = nextUrl.href;
+    }
     const body = await response.text();
     if (!response.ok) throw new Error(`http_${response.status}:${body.slice(0, 160)}`);
+    if (edge) {
+      await edge.put(url, new Response(body, {
+        headers: { "Content-Type": "application/json", "Cache-Control": "public, max-age=1800" },
+      })).catch(() => undefined);
+    }
     try {
       return JSON.parse(body);
     } catch {
@@ -152,7 +216,7 @@ function listedRows(basicBody: unknown, dailyBody: unknown, symbol: string, asOf
   const daily = rowsOf(dailyBody);
   const dates = sourceDates(daily);
   if (!dates.includes(asOf)) {
-    return { status: dates.length ? "PENDING" : "ERROR", rows: [], dates, error: dates.length ? `source_date_mismatch:${dates.join(",")}` : "daily_trade_date_missing" };
+    return { status: "PENDING", rows: [], dates, error: dates.length ? `source_date_mismatch:${dates.join(",")}` : "daily_source_empty_no_trade_date" };
   }
 
   const mapping = new Map<string, { underlying: string; side: WarrantSide }>();
@@ -182,17 +246,11 @@ function listedRows(basicBody: unknown, dailyBody: unknown, symbol: string, asOf
   return { status: rows.length ? "READY" : "READY_EMPTY", rows, dates, error: null };
 }
 
-function otcRows(infoBody: unknown, quoteBody: unknown, symbol: string, asOf: string): { status: Status; rows: WarrantActivityRow[]; dates: string[]; error: string | null } {
-  const info = rowsOf(infoBody);
+function otcRows(quoteBody: unknown, symbol: string, asOf: string): { status: Status; rows: WarrantActivityRow[]; dates: string[]; error: string | null } {
   const quotes = rowsOf(quoteBody);
   const dates = sourceDates(quotes);
   if (!dates.includes(asOf)) {
-    return { status: dates.length ? "PENDING" : "ERROR", rows: [], dates, error: dates.length ? `source_date_mismatch:${dates.join(",")}` : "daily_quote_date_missing" };
-  }
-  const sideByCode = new Map<string, WarrantSide>();
-  for (const row of info) {
-    const code = warrantCode(row);
-    if (code) sideByCode.set(code, sideOf(row));
+    return { status: "PENDING", rows: [], dates, error: dates.length ? `source_date_mismatch:${dates.join(",")}` : "daily_quote_source_empty_no_trade_date" };
   }
   const rows: WarrantActivityRow[] = [];
   for (const row of quotes) {
@@ -204,7 +262,7 @@ function otcRows(infoBody: unknown, quoteBody: unknown, symbol: string, asOf: st
       warrant_code: code,
       warrant_name: warrantName(row),
       underlying_code: symbol,
-      side: sideByCode.get(code) ?? sideOf(row),
+      side: sideOf(row),
       amount: dailyAmount(row),
       volume: dailyVolume(row),
     });
@@ -232,19 +290,33 @@ export async function getTwWarrantActivityOnDemand(input: {
   const urls = {
     twse_basic: "https://openapi.twse.com.tw/v1/opendata/t187ap37_L",
     twse_daily: "https://openapi.twse.com.tw/v1/opendata/t187ap42_L",
-    tpex_info: "https://www.tpex.org.tw/openapi/v1/tpex_warrant",
     tpex_quotes: "https://www.tpex.org.tw/openapi/v1/tpex_warrant_quts",
   };
   const retrievedAt = new Date().toISOString();
+  type MarketResult = { status: Status; rows: WarrantActivityRow[]; dates: string[]; error: string | null };
+  const failed = (error: unknown): MarketResult => ({
+    status: "ERROR", rows: [], dates: [],
+    error: error instanceof Error ? error.message : String(error),
+  });
+  // Each market settles independently: a slow/failed TPEx read degrades to
+  // source_health instead of timing out the whole warrant section, and the
+  // 48MB TWSE basic file is fetched only when the daily file actually
+  // carries the requested date.
+  const listedTask = (async (): Promise<MarketResult> => {
+    const daily = await fetchJsonCached(urls.twse_daily, fetcher);
+    const dates = sourceDates(rowsOf(daily));
+    if (!dates.includes(input.as_of)) {
+      return { status: "PENDING", rows: [], dates, error: dates.length ? `source_date_mismatch:${dates.join(",")}` : "daily_source_empty_no_trade_date" };
+    }
+    const basic = await fetchJsonCached(urls.twse_basic, fetcher);
+    return listedRows(basic, daily, symbol, input.as_of);
+  })().catch(failed);
+  const otcTask = (async (): Promise<MarketResult> => {
+    const quotes = await fetchJsonCached(urls.tpex_quotes, fetcher);
+    return otcRows(quotes, symbol, input.as_of);
+  })().catch(failed);
   try {
-    const [twseBasic, twseDaily, tpexInfo, tpexQuotes] = await Promise.all([
-      fetchJsonCached(urls.twse_basic, fetcher),
-      fetchJsonCached(urls.twse_daily, fetcher),
-      fetchJsonCached(urls.tpex_info, fetcher),
-      fetchJsonCached(urls.tpex_quotes, fetcher),
-    ]);
-    const listed = listedRows(twseBasic, twseDaily, symbol, input.as_of);
-    const otc = otcRows(tpexInfo, tpexQuotes, symbol, input.as_of);
+    const [listed, otc] = await Promise.all([listedTask, otcTask]);
     const rows = [...listed.rows, ...otc.rows];
     const statuses = [listed.status, otc.status];
     const status = rows.length
@@ -270,7 +342,7 @@ export async function getTwWarrantActivityOnDemand(input: {
       rows,
       source_health: {
         listed: { status: listed.status, trade_dates: listed.dates, error: listed.error, sources: [urls.twse_basic, urls.twse_daily] },
-        otc: { status: otc.status, trade_dates: otc.dates, error: otc.error, sources: [urls.tpex_info, urls.tpex_quotes] },
+        otc: { status: otc.status, trade_dates: otc.dates, error: otc.error, sources: [urls.tpex_quotes] },
       },
       retrieved_at: retrievedAt,
     };

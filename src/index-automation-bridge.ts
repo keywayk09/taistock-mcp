@@ -5,10 +5,13 @@ import { handleAutomationResearchRest } from "./v6/automation-research-rest.ts";
 
 // Preserve the exact Durable Object exports and public fetch paths used by the
 // current Production Worker. Owner `/my-mcp`, legacy `/mcp`, and Family
-// `/family-mcp` remain ABI-stable. This wrapper is also the final safety fence
-// for the retired non-OHLC market-data scheduler: current chip data is now
-// fetched on demand and must never restart bulk capture because of a stale cron.
+// `/family-mcp` remain ABI-stable. Current chip data is fetched on demand;
+// the scheduled handler additionally runs the user-approved (2027-01-03)
+// sequential gap-fill + daily incremental lane so the published chip archive
+// cannot stall again (pointer froze at 2026-08-20 after scheduler retirement).
 export { FamilyMCP, MyMCP } from "./index-v6.ts";
+export { CapitalLiveCache } from "./v6/capital-live-cache.ts";
+import { handleCapitalPull } from "./v6/capital-live-cache.ts";
 
 async function withOnDemandHealthMetadata(response: Response) {
   if (!response.ok) return response;
@@ -25,9 +28,9 @@ async function withOnDemandHealthMetadata(response: Response) {
       current_chip_read_mode: "OFFICIAL_EXACT_DATE_ON_DEMAND",
       current_chip_persistence: "NONE",
       legacy_chip_archive: "READ_ONLY_HISTORY_CONTEXT",
-      scheduled_chip_capture: "DISABLED",
-      capture_owner: "NONE_ON_DEMAND_ONLY",
-      execution_policy: "NO_AUTOMATIC_NON_OHLC_MARKET_DATA_CRON",
+      scheduled_chip_capture: "ENABLED_GAP_FILL_AND_DAILY_INCREMENTAL",
+      capture_owner: "SCHEDULED_GAP_FILL_THEN_DAILY",
+      execution_policy: "SEQUENTIAL_GAP_FILL_ONE_WEEKDAY_PER_WAKE_THEN_DAILY",
       ohlc_gateway: marketData.ohlc_gateway || "OHLC_MCP_CANONICAL_GITHUB_READ_ONLY",
       ohlc_policy: "UNCHANGED_CANONICAL_PIPELINE",
     };
@@ -53,6 +56,9 @@ export default {
       url.searchParams.set("limit", "300");
     }
 
+    if (url.pathname.startsWith("/capital/")) {
+      return handleCapitalPull(request, env as any);
+    }
     if (url.pathname === "/research/automation/market-export") {
       const response = await handleAutomationMarketExportRoute(request, env, url);
       if (response) return response;
@@ -73,16 +79,12 @@ export default {
     return response;
   },
 
-  // Defensive no-op in addition to removing `triggers.crons` from wrangler.
-  // OHLC is owned by tv-fugle-1d and is not scheduled through this Worker, so
-  // retiring this handler cannot stop the canonical OHLC pipeline.
-  async scheduled(_controller: ScheduledController, _env: Env, _ctx: ExecutionContext) {
-    return {
-      ok: true,
-      status: "RETIRED_NOOP",
-      reason: "NON_OHLC_CHIP_DATA_MOVED_TO_ON_DEMAND",
-      persistence: "NONE",
-      ohlc: "UNAFFECTED",
-    };
+  // OHLC is owned by tv-fugle-1d and is not scheduled through this Worker.
+  // This handler only runs the chip archive gap-fill/daily incremental lane.
+  async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext) {
+    const { runExtendedScheduledMarketDataController } = await import(
+      "./v6/market-data-scheduled-dispatch.ts"
+    );
+    ctx.waitUntil(runExtendedScheduledMarketDataController(env, controller.scheduledTime));
   },
 };

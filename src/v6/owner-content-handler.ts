@@ -38,7 +38,7 @@ export type McpContentHandler = {
  * then delegates the already-protected MCP request here.
  */
 export class MyMCP extends BaseMCP {
-  server = new McpServer({ name: "Taiwan Stock + Crypto AI", version: "6.20.0" });
+  server = new McpServer({ name: "Taiwan Stock + Crypto AI", version: "6.20.2" });
 
   async init() {
     // Legacy generations still contain implementations that depend on provider

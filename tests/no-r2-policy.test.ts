@@ -24,21 +24,20 @@ for(const file of activeFiles){
 
 const wrangler=fs.readFileSync(path.join(root,"wrangler.jsonc"),"utf8");
 assert.match(wrangler,/OHLC\/K-line remains owned by the existing tv-fugle-1d canonical pipeline and is unchanged/);
-assert.match(wrangler,/Non-OHLC chip data[\s\S]*read on demand[\s\S]*not scheduled for daily raw capture/);
-assert.match(wrangler,/new current-day chip evidence is not persisted by this Worker/);
+assert.match(wrangler,/Non-OHLC chip data[\s\S]*read on demand/);
+assert.match(wrangler,/gap-fill[\s\S]*daily incremental/);
 assert.match(wrangler,/OAUTH_KV is ephemeral OAuth\/session state[\s\S]*not application market-data persistence/);
 assert.doesNotMatch(wrangler,/"d1_databases"\s*:/);
 assert.doesNotMatch(wrangler,/"r2_buckets"\s*:/);
 assert.match(wrangler,/"GITHUB_DATA_REPO"\s*:\s*"keywayk09\/tv-papertrader"/);
 assert.match(wrangler,/"GITHUB_DATA_BRANCH"\s*:\s*"main"/);
 
-// The old non-OHLC market-data wake is retired. No Wrangler cron may silently
-// restart the writer; the production wrapper supplies a second no-op fence.
-assert.doesNotMatch(wrangler,/"triggers"\s*:/,"retired non-OHLC market-data cron must not be rebound");
-assert.doesNotMatch(wrangler,/"crons"\s*:/,"retired non-OHLC market-data cron must not be rebound");
+// 2027-01-03 user-approved: exactly one 5-minute cron drives sequential
+// gap-fill + daily incremental; no other schedule may be added silently.
+assert.match(wrangler,/"crons"\s*:\s*\["\*\/5 \* \* \* \*"\]/);
 const bridge=fs.readFileSync(path.join(root,"src/index-automation-bridge.ts"),"utf8");
-assert.match(bridge,/status:\s*"RETIRED_NOOP"/);
-assert.match(bridge,/reason:\s*"NON_OHLC_CHIP_DATA_MOVED_TO_ON_DEMAND"/);
+assert.match(bridge,/runExtendedScheduledMarketDataController/);
+assert.match(bridge,/ENABLED_GAP_FILL_AND_DAILY_INCREMENTAL/);
 assert.match(bridge,/current_chip_persistence:\s*"NONE"/);
 assert.match(bridge,/ohlc_policy:\s*"UNCHANGED_CANONICAL_PIPELINE"/);
 
@@ -86,4 +85,4 @@ for(const old of ["src/v6/tw-market-data-d1.ts","src/v6/twse-market-data-capture
   assert.equal(fs.existsSync(path.join(root,old)),false,`${old} must stay retired`);
 }
 
-console.log("PASS persistence boundary: OHLC canonical GitHub unchanged, current chip reads non-persistent, no D1/R2 market-data plane, no retired chip cron, Durable Object namespaces preserved");
+console.log("PASS persistence boundary: OHLC canonical GitHub unchanged, current chip reads non-persistent, no D1/R2 market-data plane, single approved gap-fill cron, Durable Object namespaces preserved");
