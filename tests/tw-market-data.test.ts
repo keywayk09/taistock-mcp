@@ -84,11 +84,11 @@ assert.match(index,/CENTRAL_TV_CRYPTO_ENGINE_READ_ONLY_NO_DUPLICATE_FAMILY_ENGIN
 
 const bridge=read("src/index-automation-bridge.ts");
 assert.match(bridge,/current_chip_read_mode:\s*"OFFICIAL_EXACT_DATE_ON_DEMAND"/);
-assert.match(bridge,/scheduled_chip_capture:\s*"DISABLED"/);
-assert.match(bridge,/status:\s*"RETIRED_NOOP"/);
+assert.match(bridge,/scheduled_chip_capture:\s*"ENABLED_GAP_FILL_AND_DAILY_INCREMENTAL"/);
+assert.match(bridge,/runExtendedScheduledMarketDataController/);
 assert.match(bridge,/ohlc_policy:\s*"UNCHANGED_CANONICAL_PIPELINE"/);
 
-// Critical migration switch: no Cloudflare automatic chip cron remains. Public
+// 2027-01-03: single approved gap-fill cron; see market-data-gap-fill.test.ts. Public
 // Worker/Durable Object/OAuth variables and crypto routing stay unchanged.
 const wrangler=read("wrangler.jsonc");
 assert.doesNotMatch(wrangler,/d1_databases|r2_buckets|RESEARCH_DB/);
@@ -96,8 +96,7 @@ assert.match(wrangler,/GITHUB_DATA_REPO/);
 assert.match(wrangler,/keywayk09\/tv-papertrader/);
 assert.match(wrangler,/GITHUB_DATA_BRANCH/);
 assert.match(wrangler,/"main"/);
-assert.doesNotMatch(wrangler,/"triggers"\s*:/);
-assert.doesNotMatch(wrangler,/"crons"\s*:/);
+assert.match(wrangler,/"crons"\s*:\s*\["\*\/5 \* \* \* \*"\]/);
 assert.match(wrangler,/CRYPTO_ENGINE_BASE_URL/);
 assert.match(wrangler,/MyMCP/);
 assert.match(wrangler,/FamilyMCP/);

@@ -7,6 +7,7 @@ import { registerToolThroughJin10Facade } from "./jin10-facade-middleware.ts";
 import { LEGACY_OWNER_CHIP_OVERRIDE_TOOL_NAMES, registerLegacyOwnerChipTools } from "./legacy-owner-chip-tools";
 import { registerResearchTools } from "./research-tools";
 import { registerAdvancedTools } from "./register";
+import { registerCapitalLiveContextTool } from "./capital-live-context-tool";
 import { registerSharedCryptoMarketTools } from "./shared-crypto-market-tools";
 import { registerSharedStockMarketContextTools } from "./shared-stock-market-context-tools";
 import { registerStableMarketTools } from "./stable-market-tools";
@@ -37,7 +38,7 @@ export type McpContentHandler = {
  * then delegates the already-protected MCP request here.
  */
 export class MyMCP extends BaseMCP {
-  server = new McpServer({ name: "Taiwan Stock + Crypto AI", version: "6.20.0" });
+  server = new McpServer({ name: "Taiwan Stock + Crypto AI", version: "6.20.2" });
 
   async init() {
     // Legacy generations still contain implementations that depend on provider
@@ -77,6 +78,9 @@ export class MyMCP extends BaseMCP {
     registerStableSwingScreenTool(this.server, this.env);
     registerSharedStockMarketContextTools(this.server, this.env);
     registerSharedCryptoMarketTools(this.server, this.env);
+    // Owner-only Capital read-only entry; fail-closed until licensing +
+    // remote channel approval (CAPITAL_GATEWAY_URL/TOKEN unset). Never FamilyMCP.
+    registerCapitalLiveContextTool(this.server, this.env);
     registerFirstPartyIntelligenceSourceResource(this.server);
 
     // Deliberately do not register standalone Jin10 or legacy compatibility

@@ -2,6 +2,18 @@ import { runMarketData360dBackfillStep } from "./market-data-360d-backfill";
 import { setMarketDataCapturePolicy, setMarketDataCaptureTradeDate } from "./market-data-capture-context";
 import { runAdaptiveDailyMarketDataCapture } from "./market-data-daily-capture";
 import { recordHistoryBackfillFailure } from "./market-data-history-diagnostic";
+import { readGitHubJson, updateGitHubJson } from "./github-data-store.ts";
+import {
+  MARKET_DATA_GAP_FILL_STATE_PATH,
+  MARKET_DATA_GAP_FILL_STATE_VERSION,
+  advanceGapFillState,
+  decideGapFillTarget,
+  gapFillDateDone,
+  initialGapFillState,
+  previousWeekdayBefore,
+  type MarketDataGapFillState,
+} from "./market-data-gap-fill.ts";
+import { marketReadPublishedPointerPath } from "./market-data-publish-fence.ts";
 import { runMarketDataPublisher } from "./market-data-publisher";
 import { decideExtendedMarketDataSchedule } from "./market-data-schedule";
 import {
@@ -203,8 +215,77 @@ async function runHistoryLane(env: Env, decision: ReturnType<typeof decideExtend
   };
 }
 
+function taipeiDate(now: Date) {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Taipei", year: "numeric", month: "2-digit", day: "2-digit",
+  }).format(now);
+}
+
+// Gap-fill takes priority over every other lane while the published pointer
+// lags the previous weekday: publishing a newer day first would jump the
+// pointer over the gap and strand it. One weekday per wake is replayed
+// through the existing capture+publish pipeline (official exact-date
+// sources, per-day verification, GitHub-persisted cursor = breakpoint).
+// Once caught up, the normal daily/history lanes resume unchanged, which is
+// also the anti-stall mechanism: any future stall self-heals sequentially.
+async function runGapFillIfNeeded(env: Env, now: Date) {
+  const anchorTradeDate = previousWeekdayBefore(taipeiDate(now));
+  const pointerRead = await readGitHubJson<any>(env, marketReadPublishedPointerPath());
+  const pointerTradeDate = typeof pointerRead.value?.trade_date === "string"
+    ? pointerRead.value.trade_date
+    : null;
+  if (!pointerTradeDate) return null;
+  const stateRead = await readGitHubJson<MarketDataGapFillState>(env, MARKET_DATA_GAP_FILL_STATE_PATH);
+  const state = stateRead.value?.schema_version === MARKET_DATA_GAP_FILL_STATE_VERSION
+    ? stateRead.value
+    : initialGapFillState(pointerTradeDate, now);
+  // Cursor never trails the pointer (e.g. state lost): published days are done.
+  const cursorDate = state.cursor_date > pointerTradeDate ? state.cursor_date : pointerTradeDate;
+  const target = decideGapFillTarget({ cursorDate, anchorTradeDate });
+  if (!target) return null;
+  const decision = {
+    tradeDate: target,
+    finalAudit: true,
+    lane: "DAILY" as const,
+    allowedKinds: ["institutional", "margin", "securities_lending", "sbl_short_sale"] as const,
+    checkpointStartedAt: null,
+    reason: "DAILY_RECOVERY" as const,
+  };
+  const lane = await runDailyLane(env, decision as any, now);
+  const done = gapFillDateDone({
+    publicationStatus: lane.publication?.status ?? null,
+    captureStatus: lane.result?.status ?? null,
+  });
+  let persisted = state;
+  if (done || !stateRead.value) {
+    const base = { ...state, cursor_date: cursorDate };
+    persisted = done
+      ? advanceGapFillState(base, target, lane.publication?.status === "PUBLISHED" ? target : pointerTradeDate, now)
+      : base;
+    await updateGitHubJson<MarketDataGapFillState>(env, {
+      path: MARKET_DATA_GAP_FILL_STATE_PATH,
+      defaultValue: persisted,
+      message: `data(market): gap-fill cursor ${persisted.cursor_date}`,
+      retries: 3,
+      merge: (current) => {
+        if (current?.schema_version !== MARKET_DATA_GAP_FILL_STATE_VERSION) return persisted;
+        return current.cursor_date >= persisted.cursor_date ? current : persisted;
+      },
+    });
+  }
+  console.log("market-data-gap-fill", {
+    target, anchorTradeDate, pointerTradeDate, done,
+    cursor_date: persisted.cursor_date,
+    capture_status: lane.result?.status ?? null,
+    publication_status: lane.publication?.status ?? null,
+  });
+  return { ...lane, gapFill: { target, anchorTradeDate, pointerTradeDate, done, state: persisted } };
+}
+
 export async function runExtendedScheduledMarketDataController(env: Env, scheduledTime: number) {
   const now = new Date(scheduledTime);
+  const gapFill = await runGapFillIfNeeded(env, now);
+  if (gapFill) return gapFill;
   const decision = decideExtendedMarketDataSchedule(now);
   return decision.lane === "HISTORY"
     ? await runHistoryLane(env, decision, now)

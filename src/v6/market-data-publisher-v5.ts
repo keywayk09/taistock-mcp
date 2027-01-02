@@ -136,7 +136,9 @@ async function expectedRowsForPrefixes(
     for (const row of rows) {
       const symbol = String(row?.symbol ?? "");
       if (!/^\d{4,6}$/.test(symbol) || String(row?.trade_date ?? "") !== tradeDate) continue;
-      const prefix = symbol.slice(0, 2);
+      // Compact indexer uses 1-digit prefixes, legacy used 2-digit; bucket
+      // by whichever selected prefix the symbol actually starts with.
+      const prefix = prefixes.find((candidate) => symbol.startsWith(candidate)) ?? "";
       if (!selected.has(prefix)) continue;
       const bucket = out.get(prefix)!;
       const key = rowKey(symbol, kind);

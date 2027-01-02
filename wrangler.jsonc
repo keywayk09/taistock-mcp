@@ -1,8 +1,10 @@
 /**
  * Cloudflare is the execution/MCP layer only.
  * OHLC/K-line remains owned by the existing tv-fugle-1d canonical pipeline and is unchanged.
- * Non-OHLC chip data (institutional/margin/short/lending/SBL) is now read on demand and is not scheduled for daily raw capture here.
- * Existing GitHub chip archives remain read-only historical context; new current-day chip evidence is not persisted by this Worker.
+ * Non-OHLC chip data (institutional/margin/short/lending/SBL) is read on demand for current days.
+ * User-approved 2027-01-03: the 5-minute cron replays the sequential gap-fill (from the 2026-08-20
+ * pointer) then the daily incremental lane, persisting to the GitHub chip archive so it cannot stall.
+ * Family/owner read permissions are unchanged (read-only); capture writes only via the Worker token.
  * OAUTH_KV is ephemeral OAuth/session state owned by @cloudflare/workers-oauth-provider; it is not application market-data persistence.
  * Durable Object lifecycle uses declarative exports; production deploys must use `wrangler deploy`.
  * Existing MyMCP/FamilyMCP namespaces are preserved as live exports; deletion tombstones are forbidden without explicit review.
@@ -35,6 +37,10 @@
 		"FamilyMCP": {
 			"type": "durable-object",
 			"storage": "sqlite"
+		},
+		"CapitalLiveCache": {
+			"type": "durable-object",
+			"storage": "sqlite"
 		}
 	},
 	"durable_objects": {
@@ -46,8 +52,15 @@
 			{
 				"class_name": "FamilyMCP",
 				"name": "FAMILY_MCP_OBJECT"
+			},
+			{
+				"class_name": "CapitalLiveCache",
+				"name": "CAPITAL_CACHE"
 			}
 		]
+	},
+	"triggers": {
+		"crons": ["*/5 * * * *"]
 	},
 	"observability": {
 		"enabled": true

@@ -114,7 +114,7 @@ export function registerTwMarketDataTools(server: McpServer, env: Env) {
       listed_sbl_short_sale: "TWSE TWT93U",
       otc_sbl_short_sale: "TPEx tpex_margin_sbl + tpex_short_sell",
       listed_warrant_activity: "TWSE t187ap37_L + t187ap42_L",
-      otc_warrant_activity: "TPEx tpex_warrant + tpex_warrant_quts",
+      otc_warrant_activity: "TPEx tpex_warrant_quts (side from official warrant name)",
     },
     semantic_layers: ["institutional", "margin", "securities_lending", "sbl_short_sale", "broker_branch_ranked", "warrant_activity_non_directional", "maintenance_ratio_proxy_only"],
     persistence: {

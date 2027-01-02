@@ -77,7 +77,9 @@ const dispatch = fs.readFileSync("src/v6/market-data-scheduled-dispatch.ts", "ut
 assert.doesNotMatch(dispatch, /MARKET_DATA_HOT_STEPS_PER_CRON/);
 assert.doesNotMatch(dispatch, /MARKET_DATA_PUBLISH_STEPS_PER_CRON/);
 assert.doesNotMatch(dispatch, /BACKFILL_PAUSED_FOR_HOT_LANE/);
-assert.doesNotMatch(dispatch, /publication\?\.status === "PUBLISHED"/);
+// Gap-fill lane (2027-01-03) legitimately checks PUBLISHED to advance its
+// persisted cursor; it must not pause the history lane.
+assert.match(dispatch, /gapFillDateDone/);
 assert.match(dispatch, /hasSafeMarketDataBudget/);
 assert.match(dispatch, /chargeMarketDataWorkBudget/);
 assert.match(dispatch, /lane === "HISTORY"/);

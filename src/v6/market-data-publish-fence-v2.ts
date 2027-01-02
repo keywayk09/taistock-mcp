@@ -150,7 +150,7 @@ function generationParts(tradeDate: string, generation: string) {
 }
 
 export function marketReadPublishedShardPath(tradeDate: string, generation: string, prefix: string) {
-  invariant(/^\d{2}$/.test(prefix), "prefix_invalid");
+  invariant(/^\d{1,2}$/.test(prefix), "prefix_invalid");
   const { generationSha, dateParts } = generationParts(tradeDate, generation);
   const [year, month, day] = dateParts;
   return `data/market-data/published/generations/${year}/${month}/${day}/${generationSha}/${prefix}.json`;
@@ -184,8 +184,8 @@ export function validateMarketReadPublishPrerequisites(manifest: MarketReadManif
 }
 
 function validateReference(prefix: string, reference: MarketReadPrefixReference) {
-  invariant(/^\d{2}$/.test(prefix), `generation_prefix_invalid:${prefix}`);
-  invariant(/^data\/market-data\/index\/20\d{2}\/\d{2}\/\d{2}\.json$/.test(reference.source_path), `generation_source_path_invalid:${prefix}`);
+  invariant(/^\d{1,2}$/.test(prefix), `generation_prefix_invalid:${prefix}`);
+  invariant(/^data\/market-data\/index\/20\d{2}\/\d{2}\/\d{1,2}\.json$/.test(reference.source_path), `generation_source_path_invalid:${prefix}`);
   invariant(/^[0-9a-f]{40}$/i.test(reference.source_blob_sha), `generation_source_blob_sha_invalid:${prefix}`);
   invariant(/^[0-9a-f]{64}$/i.test(reference.source_logical_sha256), `generation_source_logical_sha_invalid:${prefix}`);
 }
